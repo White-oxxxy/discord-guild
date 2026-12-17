@@ -1,0 +1,30 @@
+repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.11.13
+    hooks:
+      - id: ruff
+        args: [--fix]
+      - id: ruff-format
+
+  - repo: local
+    hooks:
+      - id: pyright
+        name: pyright
+        entry: uv run --locked --with pyright==1.1.414 pyright .
+        types: [python]
+        language: system
+        pass_filenames: false
+
+      - id: pytest
+        name: pytest (unit and contract)
+        entry: uv run --locked pytest -q tests/unit tests/contract
+        language: system
+        pass_filenames: false
+        stages: [manual]
+
+      - id: pytest-integration
+        name: pytest (integration)
+        entry: uv run --locked pytest -q tests/integration
+        language: system
+        pass_filenames: false
+        stages: [manual]
