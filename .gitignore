@@ -10,4 +10,5 @@ dist/
 .dev.env
 .idea/
 .DS_Store
+docs/
 AGENTS.md
