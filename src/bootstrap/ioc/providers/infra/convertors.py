@@ -21,19 +21,19 @@ from src.infra.adapters.inbox_outbox.mappers import (
     OutboxEventMapper,
 )
 from src.infra.adapters.inbox_outbox.validator import IntegrationEventValidator
-from src.infra.adapters.observations.coverage_convertor import (
+from src.infra.adapters.observations.coverage.convertor import (
     CoverageObservationConvertor,
 )
-from src.infra.adapters.observations.coverage_factory import CoverageCommandFactory
-from src.infra.adapters.observations.coverage_validator import (
+from src.infra.adapters.observations.coverage.factory import CoverageCommandFactory
+from src.infra.adapters.observations.coverage.validator import (
     CoverageObservationValidator,
 )
-from src.infra.adapters.observations.member_convertor import MemberObservationConvertor
-from src.infra.adapters.observations.member_factory import MemberCommandFactory
-from src.infra.adapters.observations.member_validator import MemberObservationValidator
-from src.infra.adapters.observations.role_convertor import RoleObservationConvertor
-from src.infra.adapters.observations.role_factory import RoleCommandFactory
-from src.infra.adapters.observations.role_validator import RoleObservationValidator
+from src.infra.adapters.observations.member.convertor import MemberObservationConvertor
+from src.infra.adapters.observations.member.factory import MemberCommandFactory
+from src.infra.adapters.observations.member.validator import MemberObservationValidator
+from src.infra.adapters.observations.role.convertor import RoleObservationConvertor
+from src.infra.adapters.observations.role.factory import RoleCommandFactory
+from src.infra.adapters.observations.role.validator import RoleObservationValidator
 
 
 class ConvertorsProvider(Provider):

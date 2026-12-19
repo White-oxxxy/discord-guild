@@ -17,8 +17,8 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
 )
-from src.infra.adapters.observations.role import RoleObservedHandler
-from src.infra.adapters.observations.role_factory import RoleCommandFactory
+from src.infra.adapters.observations.role.factory import RoleCommandFactory
+from src.infra.adapters.observations.role.handler import RoleObservedHandler
 
 
 async def test_role_observation_preserves_sync_and_position_zero(

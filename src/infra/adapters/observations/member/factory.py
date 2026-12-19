@@ -10,8 +10,8 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
-from src.infra.adapters.observations.member_convertor import MemberObservationConvertor
-from src.infra.adapters.observations.member_validator import MemberObservationValidator
+from src.infra.adapters.observations.member.convertor import MemberObservationConvertor
+from src.infra.adapters.observations.member.validator import MemberObservationValidator
 
 
 @dataclass(

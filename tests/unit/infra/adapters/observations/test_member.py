@@ -20,8 +20,8 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
     ObservedProfileText,
 )
-from src.infra.adapters.observations.member import MemberObservedHandler
-from src.infra.adapters.observations.member_factory import MemberCommandFactory
+from src.infra.adapters.observations.member.factory import MemberCommandFactory
+from src.infra.adapters.observations.member.handler import MemberObservedHandler
 
 
 async def test_profile_fields(

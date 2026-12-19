@@ -10,8 +10,8 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
-from src.infra.adapters.observations.role_convertor import RoleObservationConvertor
-from src.infra.adapters.observations.role_validator import RoleObservationValidator
+from src.infra.adapters.observations.role.convertor import RoleObservationConvertor
+from src.infra.adapters.observations.role.validator import RoleObservationValidator
 
 
 @dataclass(

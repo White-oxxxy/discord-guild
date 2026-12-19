@@ -7,10 +7,10 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
-from src.infra.adapters.observations.coverage import CoverageChangedHandler
+from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.adapters.observations.member import MemberObservedHandler
-from src.infra.adapters.observations.role import RoleObservedHandler
+from src.infra.adapters.observations.member.handler import MemberObservedHandler
+from src.infra.adapters.observations.role.handler import RoleObservedHandler
 
 
 class InboxOutboxProvider(Provider):

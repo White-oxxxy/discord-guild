@@ -13,9 +13,9 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
-from src.infra.adapters.observations.coverage import CoverageChangedHandler
-from src.infra.adapters.observations.member import MemberObservedHandler
-from src.infra.adapters.observations.role import RoleObservedHandler
+from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
+from src.infra.adapters.observations.member.handler import MemberObservedHandler
+from src.infra.adapters.observations.role.handler import RoleObservedHandler
 
 
 @dataclass(

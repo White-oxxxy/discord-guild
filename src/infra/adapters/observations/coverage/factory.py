@@ -10,10 +10,10 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
-from src.infra.adapters.observations.coverage_convertor import (
+from src.infra.adapters.observations.coverage.convertor import (
     CoverageObservationConvertor,
 )
-from src.infra.adapters.observations.coverage_validator import (
+from src.infra.adapters.observations.coverage.validator import (
     CoverageObservationValidator,
 )
 

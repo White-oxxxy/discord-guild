@@ -19,8 +19,8 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
     CollectionCoverageChangedIntegrationEvent,
     HistoryGapInterval,
 )
-from src.infra.adapters.observations.coverage import CoverageChangedHandler
-from src.infra.adapters.observations.coverage_factory import CoverageCommandFactory
+from src.infra.adapters.observations.coverage.factory import CoverageCommandFactory
+from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 
 
 async def test_coverage_contract_mapping(

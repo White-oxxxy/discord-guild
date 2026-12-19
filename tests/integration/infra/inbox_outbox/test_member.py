@@ -39,7 +39,7 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMembershipEndedIntegrationEvent,
     GuildMemberSnapshotIntegrationEvent,
 )
-from src.infra.adapters.observations.member import MemberObservedHandler
+from src.infra.adapters.observations.member.handler import MemberObservedHandler
 from src.infra.db.models.inbox import InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
