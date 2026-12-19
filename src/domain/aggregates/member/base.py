@@ -1,0 +1,107 @@
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import override
+from uuid import UUID
+
+from src.domain.aggregates.history.base import HistoryAggregate
+from src.domain.aggregates.member.exception import InvalidMemberEventException
+from src.domain.event.base import DomainEvent
+from src.domain.event.member import (
+    EmptyRolesDiscoveredDomainEvent,
+    GuildMemberDomainEvent,
+    GuildMemberLeftDomainEvent,
+    GuildMemberOpeningDomainEvent,
+    GuildMemberProfileChangedDomainEvent,
+    MemberFactTimeConfirmedDomainEvent,
+    MemberRoleAssignedDomainEvent,
+    MemberRoleDiscoveredDomainEvent,
+    MemberRoleDomainEvent,
+)
+from src.domain.policies.member import MemberObservationPolicy
+from src.domain.policies.profile import ProfileUpdatePolicy
+from src.domain.validators.member import MemberHistoryValidator
+from src.domain.values.member.base import MemberKey, MemberObservation, MemberRoles
+from src.domain.values.profile.base import MemberProfile
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class GuildMemberAggregate(HistoryAggregate):
+    stream_name = "guild-member"
+
+    key: MemberKey | None = field(default=None, init=False)
+    membership_id: UUID | None = field(default=None, init=False)
+    roles: MemberRoles | None = field(default=None, init=False)
+    profile: MemberProfile | None = field(default=None, init=False, repr=False)
+    _profile_versions: dict[str, datetime] = field(default_factory=dict, init=False)
+    last_observation: MemberObservation | None = field(default=None, init=False)
+    joined_at: datetime | None = field(default=None, init=False)
+    opened_at: datetime | None = field(default=None, init=False)
+
+    def observe(
+        self,
+        event: GuildMemberDomainEvent,
+    ) -> None:
+        self._check_stream(event)
+        MemberHistoryValidator.validate_observation(self, event.observation)
+
+        if MemberObservationPolicy.accepts(self, event):
+            self._apply(event)
+
+    @override
+    def _when(
+        self,
+        event: DomainEvent,
+    ) -> None:
+        if not isinstance(event, GuildMemberDomainEvent):
+            raise InvalidMemberEventException()
+
+        self._check_stream(event)
+        MemberHistoryValidator.validate_event(self, event)
+
+        match event:
+            case GuildMemberOpeningDomainEvent():
+                self.membership_id = event.membership_id
+                self.opened_at = event.observation.observed_at
+                self.joined_at = event.occurred_at
+
+            case GuildMemberLeftDomainEvent():
+                self.membership_id = None
+                self.opened_at = self.joined_at = None
+                self.roles = None
+                self.profile = None
+                self._profile_versions.clear()
+
+            case GuildMemberProfileChangedDomainEvent():
+                self.profile, self._profile_versions = ProfileUpdatePolicy.merge(
+                    self.profile,
+                    event.profile,
+                    self._profile_versions,
+                    event.effective_at,
+                )
+
+            case EmptyRolesDiscoveredDomainEvent():
+                self.roles = MemberRoles(ids=frozenset())
+
+            case MemberRoleDomainEvent():
+                current = self.roles.ids if self.roles is not None else frozenset()
+
+                if isinstance(
+                    event,
+                    (MemberRoleAssignedDomainEvent, MemberRoleDiscoveredDomainEvent),
+                ):
+                    self.roles = MemberRoles(ids=current | {event.role_id})
+                else:
+                    self.roles = MemberRoles(ids=current - {event.role_id})
+
+            case MemberFactTimeConfirmedDomainEvent():
+                if event.fact_id == self.membership_id:
+                    self.joined_at = event.occurred_at
+
+            case _:
+                raise InvalidMemberEventException()
+
+        self.key = event.observation.key
+        self.last_observation = event.observation
