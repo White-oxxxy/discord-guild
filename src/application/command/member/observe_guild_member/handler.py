@@ -1,0 +1,228 @@
+import logging
+from dataclasses import dataclass
+from typing import override
+
+from src.application.command.member.observe_guild_member.command import (
+    ObserveGuildMemberCommand,
+)
+from src.application.command.member.observe_guild_member.exception import (
+    ObservationIdentityConflictException,
+)
+from src.application.command.member.snapshots import SnapshotFactory
+from src.application.command.member.validator import validate_member
+from src.application.command.observation import ObservationHandler
+from src.application.ports.event_bus import EventBus
+from src.application.ports.readers.member_role.reader import MemberRoleReader
+from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.member.exception import (
+    InvalidFactRevisionException,
+    MemberObservationConflictException,
+    MembershipConflictException,
+)
+from src.domain.aggregates.profile.base import DiscordProfileAggregate
+from src.domain.entities.member import MemberFact
+from src.domain.event.base import DomainEvent
+from src.domain.event.member import (
+    GuildMemberDomainEvent,
+    GuildMemberLeftDomainEvent,
+    GuildMemberOpeningDomainEvent,
+    MemberRoleAssignedDomainEvent,
+    MemberRoleDiscoveredDomainEvent,
+)
+from src.domain.event_store.base import AggregateType, StreamKey
+from src.domain.factories.member import MemberEventFactory
+from src.domain.factories.profile import DiscordProfileEventFactory
+from src.domain.values.entity import EntityIdValue
+from src.domain.values.guild import GuildDiscordIdValue
+from src.domain.values.member.base import (
+    Delivery,
+    MemberKey,
+    MemberObservation,
+    MemberRoles,
+    Source,
+)
+from src.domain.values.profile.base import ProfileObservation
+from src.domain.values.role import RoleDiscordIdValue
+from src.domain.values.user import UserDiscordIdValue
+
+logger = logging.getLogger(__name__)
+
+
+def _opening_fact(
+    member: GuildMemberAggregate,
+    history: list[DomainEvent],
+) -> MemberFact | None:
+    if member.membership_id is None or member.joined_at is not None:
+        return None
+
+    for event in reversed(history):
+        if (
+            isinstance(event, GuildMemberOpeningDomainEvent)
+            and event.id == member.membership_id
+        ):
+            return MemberFact(
+                id=EntityIdValue(event.id),
+                origin=event,
+                revision=1,
+                occurred_at=event.occurred_at,
+            )
+
+    raise InvalidFactRevisionException()
+
+
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
+class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberCommand]):
+    _event_bus: EventBus
+    _member_roles: MemberRoleReader
+
+    @override
+    async def handle(self, command: ObserveGuildMemberCommand) -> None:
+        context = self._log_context(logger, command, user_discord_id=command.user_id)
+
+        with context:
+            validate_member(command)
+
+            key = StreamKey(
+                aggregate_type=AggregateType.GUILD_MEMBER,
+                guild_id=command.guild_id,
+                entity_id=command.user_id,
+            )
+            loaded = await self._load(key, GuildMemberAggregate, command.observation_id)
+
+            if loaded is None:
+                context.unchanged = True
+                return
+
+            member, history = loaded
+            observation = MemberObservation(
+                key=MemberKey(
+                    guild_id=GuildDiscordIdValue(command.guild_id),
+                    user_id=UserDiscordIdValue(command.user_id),
+                ),
+                observation_id=command.observation_id,
+                position=command.stream_position,
+                observed_at=command.observed_at,
+                source=Source(command.source),
+                delivery=Delivery(command.delivery),
+            )
+
+            try:
+                changes = self._member_events(command, member, observation, history)
+
+                for event in changes:
+                    member.observe(event)
+
+            except (
+                InvalidFactRevisionException,
+                MemberObservationConflictException,
+                MembershipConflictException,
+            ) as err:
+                raise ObservationIdentityConflictException() from err
+
+            added = tuple(
+                event.role_id.value
+                for event in changes
+                if isinstance(
+                    event,
+                    (MemberRoleAssignedDomainEvent, MemberRoleDiscoveredDomainEvent),
+                )
+            )
+
+            if added and await self._member_roles.has_deleted_role(
+                command.guild_id, added
+            ):
+                raise ObservationIdentityConflictException()
+
+            await self._save(command.observation_id, member)
+
+            profile_changed = await self._observe_profile(command, observation)
+
+            if changes and isinstance(changes[-1], GuildMemberLeftDomainEvent):
+                await self._event_bus.publish(changes[-1])
+
+            elif changes or command.action == "snapshot":
+                snapshot = SnapshotFactory.from_member(
+                    member,
+                    valid_from=command.observed_at,
+                    sync_id=command.sync_id,
+                )
+                await self._event_bus.publish(snapshot)
+
+            else:
+                context.unchanged = not profile_changed
+
+    @staticmethod
+    def _member_events(
+        command: ObserveGuildMemberCommand,
+        member: GuildMemberAggregate,
+        observation: MemberObservation,
+        history: list[DomainEvent],
+    ) -> list[GuildMemberDomainEvent]:
+        if command.action == "remove":
+            period = member.membership_id
+
+            if period is None:
+                raise MembershipConflictException()
+
+            return MemberEventFactory.departure(
+                member, observation, period, joined_at=command.joined_at
+            )
+
+        roles = None
+        if command.role_ids is not None:
+            roles = MemberRoles(
+                ids=frozenset(RoleDiscordIdValue(role) for role in command.role_ids)
+            )
+
+        return MemberEventFactory.from_observation(
+            member,
+            observation,
+            joined=command.action == "add",
+            joined_at=command.joined_at,
+            roles=roles,
+            profile=command.member_profile,
+            profile_occurred_at=command.member_profile_occurred_at,
+            opening_fact=_opening_fact(member, history)
+            if command.joined_at is not None
+            else None,
+        )
+
+    async def _observe_profile(
+        self,
+        command: ObserveGuildMemberCommand,
+        observation: MemberObservation,
+    ) -> bool:
+        if command.discord_profile is None:
+            return False
+
+        key = StreamKey(
+            aggregate_type=AggregateType.DISCORD_PROFILE,
+            entity_id=command.user_id,
+        )
+        loaded = await self._load(key, DiscordProfileAggregate, command.observation_id)
+
+        if loaded is None:
+            return False
+
+        profile, _ = loaded
+        event = DiscordProfileEventFactory.from_observation(
+            profile,
+            ProfileObservation(
+                user_id=observation.key.user_id,
+                observation_id=observation.observation_id,
+                source=observation.source,
+                delivery=observation.delivery,
+                observed_at=observation.observed_at,
+            ),
+            command.discord_profile,
+            occurred_at=command.discord_profile_occurred_at,
+        )
+        profile.observe(event)
+
+        await self._save(command.observation_id, profile)
+        await self._event_bus.publish(SnapshotFactory.from_profile(profile))
+
+        return True

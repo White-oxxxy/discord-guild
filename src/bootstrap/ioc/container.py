@@ -1,6 +1,7 @@
 from dishka import AsyncContainer, Provider, make_async_container
 
 from src.bootstrap.config import Config
+from src.bootstrap.ioc.providers.application.commands import CommandsProvider
 from src.bootstrap.ioc.providers.config import ConfigProvider
 from src.bootstrap.ioc.providers.infra.convertors import ConvertorsProvider
 from src.bootstrap.ioc.providers.infra.database import DatabaseProvider
@@ -20,6 +21,7 @@ def create_container(
 ) -> AsyncContainer:
     return make_async_container(
         ConfigProvider(config),
+        CommandsProvider(),
         EventBusProvider(),
         ConvertorsProvider(),
         DatabaseProvider(),
