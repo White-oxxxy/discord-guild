@@ -1,9 +1,11 @@
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from src.domain.validators.member_values import (
+    validate_audit_entry,
     validate_key,
     validate_observation,
     validate_roles,
@@ -69,3 +71,19 @@ class MemberObservation(CompositeValueObject):
 
     def __post_init__(self) -> None:
         validate_observation(self)
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class MemberAuditEntry(CompositeValueObject):
+    audit_entry_id: str
+    audit_created_at: datetime
+    action: Literal["role_update", "kick"]
+    added_role_ids: tuple[str, ...] = ()
+    removed_role_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        validate_audit_entry(self)

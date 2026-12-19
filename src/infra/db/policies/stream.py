@@ -1,6 +1,8 @@
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
+from src.domain.event.directory_sync import GuildDirectorySyncDomainEvent
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event.member import GuildMemberDomainEvent
+from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event.role import GuildRoleDomainEvent
 from src.domain.event_store.base import AggregateType, StreamKey
@@ -25,6 +27,20 @@ class StreamKeyPolicy:
                     aggregate_type=AggregateType.GUILD_MEMBER,
                     guild_id=key.guild_id.value,
                     entity_id=key.user_id.value,
+                )
+
+            case GuildDirectorySyncDomainEvent():
+                return StreamKey(
+                    aggregate_type=AggregateType.GUILD_DIRECTORY_SYNC,
+                    guild_id=event.observation.guild_id.value,
+                    entity_id=str(event.observation.sync_id),
+                )
+
+            case GuildMemberAuditObservedDomainEvent():
+                return StreamKey(
+                    aggregate_type=AggregateType.GUILD_MEMBER_AUDIT,
+                    guild_id=event.observation.key.guild_id.value,
+                    entity_id=event.entry.audit_entry_id,
                 )
 
             case GuildRoleDomainEvent():

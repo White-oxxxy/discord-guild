@@ -1,7 +1,14 @@
+from dataclasses import replace
 from datetime import UTC, datetime
 from uuid import uuid4
 
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
+from src.domain.event.directory_sync import (
+    GuildDirectorySyncCompletedDomainEvent,
+    GuildDirectorySyncDomainEvent,
+    GuildDirectorySyncFailedDomainEvent,
+    GuildDirectorySyncStartedDomainEvent,
+)
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event.member import (
     GuildMemberDomainEvent,
@@ -10,6 +17,7 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleDomainEvent,
 )
+from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event.role import GuildRoleDomainEvent, GuildRoleStateDomainEvent
 from src.domain.values.coverage.base import (
@@ -17,10 +25,11 @@ from src.domain.values.coverage.base import (
     HistoryCheckpoint,
     HistoryFamily,
 )
+from src.domain.values.directory_sync.base import DirectorySyncObservation
 from src.domain.values.entity import EntityIdValue
 from src.domain.values.guild import GuildDiscordIdValue
 from src.domain.values.guild_role.base import RoleDetails, RoleKey
-from src.domain.values.member.base import MemberKey
+from src.domain.values.member.base import Delivery, MemberAuditEntry, MemberKey, Source
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.domain.values.role import RoleDiscordIdValue
 from src.domain.values.user import UserDiscordIdValue
@@ -30,6 +39,33 @@ from tests.factories.history import observation, profile_observation, role_obser
 def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
     aggregate_id = EntityIdValue(uuid4())
     guild_id = GuildDiscordIdValue("11")
+
+    if issubclass(event_class, GuildDirectorySyncDomainEvent):
+        boundary = DirectorySyncObservation(
+            guild_id=guild_id,
+            sync_id=uuid4(),
+            scope="members",
+            observation_id=uuid4(),
+            stream_position=1,
+            observed_at=datetime(2026, 12, 1, tzinfo=UTC),
+            delivery=Delivery.IMPORT,
+        )
+
+        if issubclass(event_class, GuildDirectorySyncCompletedDomainEvent):
+            return event_class(
+                aggregate_id=aggregate_id, observation=boundary, item_count=0
+            )
+
+        if issubclass(event_class, GuildDirectorySyncFailedDomainEvent):
+            return event_class(
+                aggregate_id=aggregate_id,
+                observation=boundary,
+                failure_code="missing_access",
+            )
+
+        return GuildDirectorySyncStartedDomainEvent(
+            aggregate_id=aggregate_id, observation=boundary
+        )
 
     if issubclass(event_class, DiscordProfileDomainEvent):
         return event_class(
@@ -67,6 +103,18 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
     key = MemberKey(guild_id=guild_id, user_id=UserDiscordIdValue("22"))
     observed = observation(key, 1)
     membership_id = uuid4()
+
+    if issubclass(event_class, GuildMemberAuditObservedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            observation=replace(observed, source=Source.AUDIT),
+            entry=MemberAuditEntry(
+                audit_entry_id="55",
+                audit_created_at=observed.observed_at,
+                action="role_update",
+                added_role_ids=("33",),
+            ),
+        )
 
     if issubclass(event_class, GuildMemberOpeningDomainEvent):
         return event_class(aggregate_id=aggregate_id, observation=observed)

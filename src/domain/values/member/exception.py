@@ -60,3 +60,14 @@ class InvalidObservationBoundsException(GuildMemberValueException):
     @property
     def message(self) -> str:
         return "Reversed observation bounds"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidAuditEntryException(GuildMemberValueException):
+    @property
+    def message(self) -> str:
+        return "Invalid member audit entry"

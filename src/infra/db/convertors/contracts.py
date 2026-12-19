@@ -1,4 +1,11 @@
-from src.domain.event import coverage, member, profile, role
+from src.domain.event import (
+    coverage,
+    directory_sync,
+    member,
+    member_audit,
+    profile,
+    role,
+)
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event_store.base import DomainEventTypeMap
 
@@ -16,6 +23,10 @@ HISTORY_EVENTS: tuple[type[HistoryDomainEvent], ...] = (
     member.MemberRoleDeletedDomainEvent,
     member.MemberRoleEndedWithMembershipDomainEvent,
     member.MemberFactTimeConfirmedDomainEvent,
+    member_audit.GuildMemberAuditObservedDomainEvent,
+    directory_sync.GuildDirectorySyncStartedDomainEvent,
+    directory_sync.GuildDirectorySyncCompletedDomainEvent,
+    directory_sync.GuildDirectorySyncFailedDomainEvent,
     role.GuildRoleDiscoveredDomainEvent,
     role.GuildRoleCreatedDomainEvent,
     role.GuildRoleChangedDomainEvent,

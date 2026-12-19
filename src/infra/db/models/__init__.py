@@ -1,8 +1,17 @@
-from src.infra.db.models import event_store, inbox, member_role, outbox
+from src.infra.db.models import (
+    directory,
+    event_store,
+    inbox,
+    member_audit,
+    member_role,
+    outbox,
+)
 
 __all__ = [
+    "directory",
     "event_store",
     "inbox",
+    "member_audit",
     "member_role",
     "outbox",
 ]

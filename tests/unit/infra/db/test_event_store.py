@@ -6,6 +6,11 @@ from uuid import UUID, uuid4
 import pytest
 
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
+from src.domain.event.directory_sync import (
+    GuildDirectorySyncCompletedDomainEvent,
+    GuildDirectorySyncFailedDomainEvent,
+    GuildDirectorySyncStartedDomainEvent,
+)
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event.member import (
     GuildMemberJoinedDomainEvent,
@@ -14,6 +19,7 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
 )
+from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileChangedDomainEvent
 from src.domain.event.role import (
     GuildRoleChangedDomainEvent,
@@ -69,6 +75,7 @@ def test_domain_event_round_trip(
     [
         (DiscordProfileChangedDomainEvent, "DiscordProfile", '["22"]'),
         (GuildMemberJoinedDomainEvent, "GuildMember", '["11","22"]'),
+        (GuildMemberAuditObservedDomainEvent, "GuildMemberAudit", '["11","55"]'),
         (GuildRoleChangedDomainEvent, "GuildRole", '["11","33"]'),
         (GuildRoleDeletedDomainEvent, "GuildRole", '["11","33"]'),
         (
@@ -100,6 +107,7 @@ def test_stream_keys(
     [
         (DiscordProfileChangedDomainEvent, '[null,"22"]'),
         (DiscordProfileChangedDomainEvent, '["11","22"]'),
+        (GuildMemberAuditObservedDomainEvent, '["55"]'),
         (GuildRoleChangedDomainEvent, '["33"]'),
         (GuildMemberJoinedDomainEvent, '["22"]'),
         (GuildMemberJoinedDomainEvent, '["11",22]'),
@@ -301,6 +309,65 @@ def test_role_deletion_rejects_state(event_models: DomainEventModelMapper) -> No
 
     assert "details" not in model.payload
     model.payload["details"] = {"name": "Mods", "position": 0}
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize(
+    ("section", "field", "value"),
+    [
+        ("observation", "source", "gateway"),
+        ("entry", "audit_entry_id", "0"),
+        ("entry", "audit_created_at", "2027-01-01T00:00:00+00:00"),
+        ("entry", "removed_role_ids", ["33"]),
+        ("entry", "action", "kick"),
+    ],
+)
+def test_invalid_stored_member_audit(
+    event_models: DomainEventModelMapper, section: str, field: str, value: object
+) -> None:
+    event = make_event(GuildMemberAuditObservedDomainEvent)
+    model = event_models.to_orm(event)
+    model.payload[section][field] = value
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize(
+    ("event_type", "field", "value"),
+    [
+        (GuildDirectorySyncCompletedDomainEvent, "item_count", -1),
+        (GuildDirectorySyncCompletedDomainEvent, "item_count", 2**32),
+        (GuildDirectorySyncFailedDomainEvent, "failure_code", "not a code"),
+    ],
+)
+def test_invalid_stored_sync_result(
+    event_models: DomainEventModelMapper,
+    event_type: type[HistoryDomainEvent],
+    field: str,
+    value: object,
+) -> None:
+    model = event_models.to_orm(make_event(event_type))
+    model.payload[field] = value
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+def test_directory_sync_key_and_invalid_stored_position(
+    event_models: DomainEventModelMapper,
+) -> None:
+    event = make_event(GuildDirectorySyncStartedDomainEvent)
+    assert isinstance(event, GuildDirectorySyncStartedDomainEvent)
+    stream = AggregateStreamModelConvertor.from_event(event)
+
+    assert stream.aggregate_type == "GuildDirectorySync"
+    assert json.loads(stream.stream_key) == ["11", str(event.observation.sync_id)]
+
+    model = event_models.to_orm(event)
+    model.payload["observation"]["stream_position"] = 2**64
 
     with pytest.raises(DomainEventConversionException):
         event_models.from_orm(model)

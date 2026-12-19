@@ -1,6 +1,8 @@
 import asyncio
+from dataclasses import replace
 from pathlib import Path
 from shutil import copytree, ignore_patterns
+from uuid import uuid4
 
 import pytest
 from alembic import command
@@ -16,11 +18,30 @@ from src.domain.event.member import (
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleRemovedDomainEvent,
 )
+from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.values.aggregate import AggregateVersion
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
+from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper
+from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildRoleObservedIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.history_coverage import (
+    CollectionCoverageChangedIntegrationEvent,
+)
+from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
+from src.infra.db.convertors.inbox import InboxMessageModelConvertor
+from src.infra.db.models.directory import (
+    DirectoryObservationModel,
+    DirectoryProgressModel,
+)
 from src.infra.db.models.event_store import DomainEventModel
+from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 from src.infra.db.models.member_role import ActiveMemberRoleModel
 from tests.factories.event_store import make_event_model, make_stream
 from tests.factories.events import make_event
+from tests.factories.observations import role_update
 
 
 async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
@@ -43,7 +64,7 @@ async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
         tables = await connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema = 'public' "
-            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles')"
+            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles', 'member_audit_evidence', 'directory_progress', 'directory_observations')"
         )
 
         assert tables.all() == []
@@ -176,3 +197,85 @@ async def test_active_role_migration_rebuilds_latest_assignments(
     async with AsyncSession(migration_engine) as session:
         history = await session.scalars(select(DomainEventModel))
         assert len(history.all()) == len(changes)
+
+
+async def test_member_audit_migration_indexes_preserved_evidence(
+    migration_engine: AsyncEngine,
+    event_models: DomainEventModelMapper,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0003")
+    event = make_event(GuildMemberAuditObservedDomainEvent)
+    event.aggregate_version = AggregateVersion(1)
+
+    async with AsyncSession(migration_engine) as session, session.begin():
+        session.add(AggregateStreamModelConvertor.from_event(event))
+        await session.flush()
+        session.add(event_models.to_orm(event))
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    async with AsyncSession(migration_engine) as session:
+        evidence = (await session.scalars(select(MemberAuditEvidenceModel))).one()
+
+        assert evidence.guild_id == "11"
+        assert evidence.user_id == "22"
+        assert evidence.aggregate_id == event.aggregate_id.value
+        assert evidence.membership_id is None
+        assert evidence.fact_ids == []
+
+    await asyncio.to_thread(command.downgrade, config, "0003")
+
+    async with AsyncSession(migration_engine) as session:
+        assert await session.scalar(select(DomainEventModel.event_id)) == event.id
+
+
+async def test_directory_migration_rebuilds_only_contiguous_applied_positions(
+    migration_engine: AsyncEngine,
+    incoming: InboxEventMapper,
+    role_observed: GuildRoleObservedIntegrationEvent,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0004")
+
+    first = replace(role_observed, stream_position=1)
+    missing = role_update(first)
+    later = role_update(missing)
+    last = replace(role_update(later), stream_position=2**64 - 1)
+
+    async with AsyncSession(migration_engine) as session, session.begin():
+        for event in (
+            first,
+            replace(first, event_id=uuid4()),
+            missing,
+            later,
+            last,
+            replace(coverage_changed, stream_position=2),
+        ):
+            message = incoming.to_message(event, subscription=InboxSubscription.COMMAND)
+            model = InboxMessageModelConvertor.to_orm(message)
+            model.status = (
+                MessageStatus.FAILED if event is missing else MessageStatus.PROCESSED
+            )
+            session.add(model)
+
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    async with AsyncSession(migration_engine) as session:
+        positions = await session.scalars(
+            select(DirectoryObservationModel.stream_position).order_by(
+                DirectoryObservationModel.stream_position
+            )
+        )
+
+        assert positions.all() == [1, 3, 2**64 - 1]
+        assert (
+            await session.scalar(select(DirectoryProgressModel.applied_position)) == 1
+        )
+
+    await asyncio.to_thread(command.downgrade, config, "0004")
+
+    async with AsyncSession(migration_engine) as session:
+        rows = await session.scalars(select(InboxMessageModel.event_id))
+        assert len(rows.all()) == 6

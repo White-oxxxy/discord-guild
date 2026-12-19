@@ -2,6 +2,10 @@ from dataclasses import fields
 from datetime import UTC, datetime
 
 from src.domain.event.base import DomainEvent
+from src.domain.event.directory_sync import (
+    GuildDirectorySyncCompletedDomainEvent,
+    GuildDirectorySyncFailedDomainEvent,
+)
 from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberFactDomainEvent,
@@ -10,11 +14,14 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleDomainEvent,
 )
+from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event_store.base import DomainEventTypeMap
+from src.domain.validators.directory_sync import valid_failure_code, valid_item_count
 from src.domain.validators.discord_id import is_snowflake
 from src.domain.validators.values import require_position, require_utc, require_uuid
 from src.domain.values.exception import ValueObjectException
+from src.domain.values.member.base import Source
 from src.domain.values.role import RoleDiscordIdValue
 from src.infra.db.exception import (
     DomainEventConversionException,
@@ -82,6 +89,22 @@ class DomainEventModelValidator:
 
         except ValueObjectException as err:
             raise DomainEventConversionException(event_id=event.id) from err
+
+        if isinstance(
+            event, GuildDirectorySyncCompletedDomainEvent
+        ) and not valid_item_count(event.item_count):
+            raise DomainEventConversionException(event_id=event.id)
+
+        if isinstance(
+            event, GuildDirectorySyncFailedDomainEvent
+        ) and not valid_failure_code(event.failure_code):
+            raise DomainEventConversionException(event_id=event.id)
+
+        if isinstance(event, GuildMemberAuditObservedDomainEvent) and (
+            event.observation.source is not Source.AUDIT
+            or event.entry.audit_created_at > event.observation.observed_at
+        ):
+            raise DomainEventConversionException(event_id=event.id)
 
         if isinstance(event, GuildMemberOpeningDomainEvent) and (
             event.membership_id != event.id
