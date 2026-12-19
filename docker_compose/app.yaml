@@ -1,0 +1,24 @@
+name: discord-guild
+
+include:
+  - compose.yaml
+
+services:
+  app:
+    build:
+      context: ..
+    environment:
+      CONFIG_PATH: /app/config/config.toml
+      COCKROACH_PASSWORD: ${COCKROACH_PASSWORD:-}
+    volumes:
+      - type: bind
+        source: ${GUILD_CONFIG_FILE:-../config/docker.toml}
+        target: /app/config/config.toml
+        read_only: true
+        bind:
+          create_host_path: false
+    logging:
+      driver: fluentd
+      options:
+        fluentd-address: "127.0.0.1:${VECTOR_PORT:-24224}"
+        tag: guild

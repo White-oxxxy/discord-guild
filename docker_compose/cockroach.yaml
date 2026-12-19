@@ -1,0 +1,12 @@
+services:
+  cockroach:
+    image: cockroachdb/cockroach:${COCKROACH_VERSION:-v25.4.3}
+    command: start-single-node --insecure --store=type=mem,size=${COCKROACH_STORE_SIZE:-1GiB} --cache=${COCKROACH_CACHE:-128MiB} --max-sql-memory=${COCKROACH_SQL_MEMORY:-128MiB}
+    ports:
+      - "127.0.0.1:${COCKROACH_PORT:-26258}:26257"
+      - "127.0.0.1:${COCKROACH_UI_PORT:-8082}:8080"
+    healthcheck:
+      test: ["CMD", "cockroach", "sql", "--insecure", "-e", "SELECT 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
