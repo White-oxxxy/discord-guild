@@ -3,6 +3,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildDirectorySyncObservedIntegrationEvent,
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
 )
@@ -53,4 +54,29 @@ def role_update(
         observed_at=observed_at,
         stream_position=event.stream_position + 1,
         source_key=f"session-1:{event.stream_position + 1}",
+    )
+
+
+def finish_sync(
+    start: GuildDirectorySyncObservedIntegrationEvent,
+    *,
+    item_count: int = 0,
+    failure_code: str | None = None,
+) -> GuildDirectorySyncObservedIntegrationEvent:
+    observation_id = uuid4()
+    observed_at = start.observed_at + timedelta(seconds=10)
+    status = "completed" if failure_code is None else "failed"
+
+    return replace(
+        start,
+        event_id=uuid4(),
+        observation_id=observation_id,
+        aggregate_id=str(observation_id),
+        accurate_at=observed_at,
+        observed_at=observed_at,
+        stream_position=start.stream_position + 10,
+        source_key=f"{start.sync_id}:{status}",
+        status=status,
+        item_count=item_count if failure_code is None else None,
+        failure_code=failure_code,
     )

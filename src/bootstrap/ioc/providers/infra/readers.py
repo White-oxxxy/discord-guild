@@ -1,10 +1,26 @@
 from dishka import Provider, Scope, provide
 
+from src.application.ports.readers.directory_position.reader import (
+    DirectoryPositionReader,
+)
+from src.application.ports.readers.directory_sync.reader import DirectorySyncReader
 from src.application.ports.readers.member_role.reader import MemberRoleReader
+from src.infra.readers.directory_position import SQLAlchemyDirectoryPositionReader
+from src.infra.readers.directory_sync import SQLAlchemyDirectorySyncReader
 from src.infra.readers.member_role import SQLAlchemyMemberRoleReader
 
 
 class ReadersProvider(Provider):
+    directory_position = provide(
+        SQLAlchemyDirectoryPositionReader,
+        provides=DirectoryPositionReader,
+        scope=Scope.REQUEST,
+    )
+    directory_sync = provide(
+        SQLAlchemyDirectorySyncReader,
+        provides=DirectorySyncReader,
+        scope=Scope.REQUEST,
+    )
     member_role = provide(
         SQLAlchemyMemberRoleReader,
         provides=MemberRoleReader,

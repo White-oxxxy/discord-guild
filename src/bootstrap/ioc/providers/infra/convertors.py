@@ -28,6 +28,15 @@ from src.infra.adapters.observations.coverage.factory import CoverageCommandFact
 from src.infra.adapters.observations.coverage.validator import (
     CoverageObservationValidator,
 )
+from src.infra.adapters.observations.directory_sync.convertor import (
+    DirectorySyncObservationConvertor,
+)
+from src.infra.adapters.observations.directory_sync.factory import (
+    DirectorySyncCommandFactory,
+)
+from src.infra.adapters.observations.directory_sync.validator import (
+    DirectorySyncObservationValidator,
+)
 from src.infra.adapters.observations.member.convertor import MemberObservationConvertor
 from src.infra.adapters.observations.member.factory import MemberCommandFactory
 from src.infra.adapters.observations.member.validator import MemberObservationValidator
@@ -63,6 +72,15 @@ class ConvertorsProvider(Provider):
     member_validator = provide(MemberObservationValidator, scope=Scope.APP)
     member_observation = provide(MemberObservationConvertor, scope=Scope.APP)
     member_command_factory = provide(MemberCommandFactory, scope=Scope.APP)
+    directory_sync_validator = provide(
+        DirectorySyncObservationValidator, scope=Scope.APP
+    )
+    directory_sync_observation = provide(
+        DirectorySyncObservationConvertor, scope=Scope.APP
+    )
+    directory_sync_command_factory = provide(
+        DirectorySyncCommandFactory, scope=Scope.APP
+    )
     member_audit_validator = provide(MemberAuditObservationValidator, scope=Scope.APP)
     member_audit_observation = provide(MemberAuditObservationConvertor, scope=Scope.APP)
     member_audit_command_factory = provide(MemberAuditCommandFactory, scope=Scope.APP)

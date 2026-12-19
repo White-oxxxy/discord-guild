@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper, OutboxEventMapper
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildDirectorySyncObservedIntegrationEvent,
     GuildMemberAuditObservedIntegrationEvent,
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
@@ -164,4 +165,26 @@ def coverage_changed() -> CollectionCoverageChangedIntegrationEvent:
             opened_at=opened_at,
             remaining=(HistoryGapInterval(start_at=opened_at),),
         ),
+    )
+
+
+@pytest.fixture
+def directory_sync() -> GuildDirectorySyncObservedIntegrationEvent:
+    observation_id = uuid4()
+    sync_id = uuid4()
+    observed_at = datetime(2026, 12, 2, tzinfo=UTC)
+
+    return GuildDirectorySyncObservedIntegrationEvent(
+        aggregate_id=str(observation_id),
+        observation_id=observation_id,
+        accurate_at=observed_at,
+        observed_at=observed_at,
+        guild_id="11",
+        source="reconciliation",
+        source_key=f"{sync_id}:started",
+        delivery="import",
+        stream_position=2**40,
+        sync_id=sync_id,
+        scope="roles",
+        status="started",
     )

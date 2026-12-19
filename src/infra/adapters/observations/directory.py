@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 
+from src.application.command.directory_sync.check import DirectorySyncCheck
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageRejectedException,
 )
@@ -7,6 +8,8 @@ from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    DirectoryObservation,
+    GuildDirectorySyncObservedIntegrationEvent,
     GuildMemberAuditObservedIntegrationEvent,
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
@@ -14,12 +17,17 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
+from src.infra.adapters.observations.base import ObservationValidator
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
+from src.infra.adapters.observations.directory_sync.handler import (
+    DirectorySyncObservedHandler,
+)
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
 from src.infra.adapters.observations.member_audit.handler import (
     MemberAuditObservedHandler,
 )
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
+from src.infra.projections.directory import DirectoryPositionProjection
 
 
 @dataclass(
@@ -28,14 +36,32 @@ from src.infra.adapters.observations.role.handler import RoleObservedHandler
 )
 class DirectoryObservationHandler:
     _member: MemberObservedHandler
+    _directory_sync: DirectorySyncObservedHandler
     _member_audit: MemberAuditObservedHandler
     _role: RoleObservedHandler
     _coverage: CoverageChangedHandler
+    _positions: DirectoryPositionProjection
+    _sync_check: DirectorySyncCheck
 
     async def handle(self, event: BaseIntegrationEvent) -> None:
+        if isinstance(event, CollectionCoverageChangedIntegrationEvent):
+            await self._coverage.handle(event)
+            return
+
+        if not isinstance(event, DirectoryObservation):
+            raise InboxMessageRejectedException(event_id=event.event_id)
+
+        ObservationValidator.validate_metadata(event)
+
+        if await self._positions.already_applied(event):
+            return
+
         match event:
             case GuildMemberObservedIntegrationEvent():
                 await self._member.handle(event)
+
+            case GuildDirectorySyncObservedIntegrationEvent():
+                await self._directory_sync.handle(event)
 
             case GuildMemberAuditObservedIntegrationEvent():
                 await self._member_audit.handle(event)
@@ -43,8 +69,20 @@ class DirectoryObservationHandler:
             case GuildRoleObservedIntegrationEvent():
                 await self._role.handle(event)
 
-            case CollectionCoverageChangedIntegrationEvent():
-                await self._coverage.handle(event)
-
             case _:
                 raise InboxMessageRejectedException(event_id=event.event_id)
+
+        through = await self._positions.apply(event)
+
+        if through is None:
+            return
+
+        completed = (
+            isinstance(event, GuildDirectorySyncObservedIntegrationEvent)
+            and event.status == "completed"
+        )
+
+        if through > event.stream_position or completed:
+            await self._sync_check.recheck(
+                event.guild_id, event.stream_position, through
+            )

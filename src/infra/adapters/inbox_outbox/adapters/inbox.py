@@ -232,6 +232,26 @@ class SQLAlchemyInboxAdapter(Inbox):
             )
 
     @override
+    async def requeue_failed(
+        self,
+        event_id: UUID,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool:
+        statement = (
+            update(InboxMessageModel)
+            .where(
+                InboxMessageModel.event_id == event_id,
+                InboxMessageModel.subscription == subscription,
+                InboxMessageModel.status == MessageStatus.FAILED,
+            )
+            .values(status=MessageStatus.PENDING, processed_at=None)
+            .returning(InboxMessageModel.id)
+        )
+
+        return await self._session.scalar(statement) is not None
+
+    @override
     async def to_processed(
         self,
         *,

@@ -9,20 +9,26 @@ from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
+from src.infra.adapters.observations.directory_sync.handler import (
+    DirectorySyncObservedHandler,
+)
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
 from src.infra.adapters.observations.member_audit.handler import (
     MemberAuditObservedHandler,
 )
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
+from src.infra.projections.directory import DirectoryPositionProjection
 
 
 class InboxOutboxProvider(Provider):
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
     member_observed = provide(MemberObservedHandler, scope=Scope.REQUEST)
+    directory_sync_observed = provide(DirectorySyncObservedHandler, scope=Scope.REQUEST)
     member_audit_observed = provide(MemberAuditObservedHandler, scope=Scope.REQUEST)
     role_observed = provide(RoleObservedHandler, scope=Scope.REQUEST)
     coverage_changed = provide(CoverageChangedHandler, scope=Scope.REQUEST)
+    positions = provide(DirectoryPositionProjection, scope=Scope.REQUEST)
     directory = provide(DirectoryObservationHandler, scope=Scope.REQUEST)
 
     @provide(scope=Scope.REQUEST)

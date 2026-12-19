@@ -42,6 +42,14 @@ class Inbox(ABC):
     ) -> None: ...
 
     @abstractmethod
+    async def requeue_failed(
+        self,
+        event_id: UUID,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool: ...
+
+    @abstractmethod
     async def to_processed(
         self,
         *,
