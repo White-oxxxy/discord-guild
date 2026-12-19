@@ -105,6 +105,8 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 |---|---|
 | Глобальный профиль пользователя | `["22"]` |
 | Участник сервера | `["11","22"]` |
+| Обход участников или ролей | `["11","9ad2041b-8c11-4bfc-a2f1-208df6fdeacc"]` |
+| Запись аудита участника | `["11","55"]` |
 | Роль сервера | `["11","33"]` |
 | Покрытие истории членства | `["11","membership"]` |
 
@@ -116,11 +118,15 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 
 ### Активные назначения ролей
 
-[Ревизия 0003](src/infra/db/migrations/versions/0003_active_member_roles.py) создаёт таблицу `active_member_roles` и заполняет её по последнему событию назначения каждой роли в потоке участника. Перед запуском новой версии примените `just migrate`. Откат до `0002` удаляет только эту таблицу. Журнал событий остаётся в Event Store.
+[Ревизия 0003](src/infra/db/migrations/versions/0003_active_member_roles.py) создаёт таблицу `active_member_roles` и заполняет её по последнему событию назначения каждой роли в потоке участника. Перед запуском новой версии примените `just migrate`. Откат с `0003` до `0002` удаляет только эту таблицу. Журнал событий остаётся в Event Store.
 
 [Проекция](src/infra/projections/member_role.py) обновляется в транзакции записи событий участника. [Ридер](src/infra/readers/member_role.py) выбирает потоки по паре `guild_id` и `role_id`. Обработчик загружает историю каждого найденного участника, привязывает закрытие к его текущему периоду членства и сохраняет исходное наблюдение удаления. Для неизвестной роли допускается назначение до первого снимка каталога. Попытка заново назначить уже удалённую роль получает статус `FAILED` в Inbox.
 
 Удаление роли, закрытие назначений, запись карточек в Outbox и завершение Inbox выполняются в одной транзакции. При конфликте позиции обработчик отклоняет наблюдение целиком. Сбой записи откатывает транзакцию и оставляет сообщение для повтора. Миграция восстанавливает состояние из потоков участников. Если удаление роли записано до подключения обработчика, его необходимо отдельно сверить с открытыми назначениями.
+
+### Связи записей аудита с фактами
+
+[Ревизия 0004](src/infra/db/migrations/versions/0004_member_audit_evidence.py) добавляет проекцию `member_audit_evidence`. Примените её через `just migrate` до запуска обработчиков. При откате на `0003` сохраняется первичный журнал. Повторное применение миграции восстанавливает список записей аудита. Связи с фактами пересчитываются при следующем изменении истории участника или вызове [MemberAuditProjection.rebuild](src/infra/projections/member_audit.py) для его ключа в транзакции.
 
 ### Inbox и Outbox
 
@@ -134,11 +140,29 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 
 ### Обработка наблюдений
 
-Получите `InboxProcessor` из области запроса Dishka и вызовите `await processor.process_next()`. Для подписки `COMMAND` [обработчик каталога](src/infra/adapters/observations/directory.py) направляет `guild.member.observed` в [MemberObservedHandler](src/infra/adapters/observations/member.py), `guild.role.observed` в [RoleObservedHandler](src/infra/adapters/observations/role.py), а `collection.coverage.changed` в [CoverageChangedHandler](src/infra/adapters/observations/coverage.py). Приём из Kafka и фоновый запуск процессора пока в плане.
+Получите `InboxProcessor` из области запроса Dishka и вызовите `await processor.process_next()`. Для подписки `COMMAND` [обработчик каталога](src/infra/adapters/observations/directory.py) выбирает обработчик по типу сообщения.
+
+| Сообщение | Обработчик |
+|---|---|
+| `guild.member.observed` | [MemberObservedHandler](src/infra/adapters/observations/member/handler.py) |
+| `guild.member_audit.observed` | [MemberAuditObservedHandler](src/infra/adapters/observations/member_audit/handler.py) |
+| `guild.role.observed` | [RoleObservedHandler](src/infra/adapters/observations/role/handler.py) |
+| `guild.directory_sync.observed` | [DirectorySyncObservedHandler](src/infra/adapters/observations/directory_sync/handler.py) |
+| `collection.coverage.changed` | [CoverageChangedHandler](src/infra/adapters/observations/coverage/handler.py) |
+
+Приём из Kafka и фоновый запуск процессора пока в плане.
+
+### Аудит участника
+
+[Обработчик команды](src/application/command/member_audit/observe_guild_member_audit/handler.py) принимает наблюдения с `source=audit` и ключом `<guild_id>:<audit_entry_id>`. Получение одной записи через Gateway и REST сохраняет первое наблюдение. Если изменились участник, время создания записи, действие или состав изменений ролей, Inbox помечает конфликтующее сообщение как `FAILED`.
+
+[Политика сопоставления](src/domain/policies/member_audit.py) ищет в истории участника подходящий период членства. Для `kick` требуется зарегистрированный выход. Для `role_update` должны совпасть все назначения и снятия ролей из одного наблюдения. При нескольких совпадениях или конкурирующих записях аудита связь остаётся пустой. Порядок доставки проверяют [интеграционные тесты](tests/integration/infra/inbox_outbox/test_member_audit.py).
+
+`audit_created_at` обозначает время создания записи в Discord. Связь с фактом служит дополнительным свидетельством. Она не меняет `occurred_at`, текущее членство или роли и не создаёт снимков в Outbox.
 
 ### Наблюдение роли
 
-[Фабрика](src/infra/adapters/observations/role_factory.py) проверяет метаданные Collector и через Adaptix собирает [ObserveGuildRoleCommand](src/application/command/role/observe_guild_role/command.py). [Валидатор команды](src/application/command/role/validator.py) проверяет действие, источник и наличие данных перед загрузкой потока.
+[Фабрика](src/infra/adapters/observations/role/factory.py) проверяет метаданные Collector и через Adaptix собирает [ObserveGuildRoleCommand](src/application/command/role/observe_guild_role/command.py). [Валидатор команды](src/application/command/role/validator.py) проверяет действие, источник и наличие данных перед загрузкой потока.
 
 | Действие | Источник | Поля роли | `sync_id` |
 |---|---|---|---|
@@ -146,13 +170,17 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 | `delete` | `gateway` | Только идентификатор | Отсутствует |
 | `snapshot` | `reconciliation` | Название и позиция, включая ноль | Обязателен |
 
-[Обработчик команды](src/application/command/role/observe_guild_role/handler.py) проверяет `observation_id` в потоке роли и применяет новое наблюдение. Если снимок совпал с текущим состоянием, версия роли сохраняется. Позиция наблюдения и `sync_id` остаются в сообщении Inbox со статусом `PROCESSED`. Подсчёт непрерывной позиции сервера и публикация изменений роли в Outbox запланированы отдельно.
+[Обработчик команды](src/application/command/role/observe_guild_role/handler.py) проверяет `observation_id` в потоке роли и применяет новое наблюдение. Если снимок совпал с текущим состоянием, версия роли сохраняется. Позиция наблюдения и `sync_id` остаются в сообщении Inbox со статусом `PROCESSED`. Такой снимок продвигает позицию сервера и защищает роль от устаревших изменений.
+
+После создания, первого обнаружения или изменения роли [фабрика снимков](src/application/command/role/snapshots.py) берёт итоговое состояние агрегата. [EventBus](src/application/ports/event_bus.py) передаёт его в [конвертор Outbox](src/infra/adapters/inbox_outbox/convertors/outbox/events.py). В `guild.role.snapshot` версии 1 передаются название и позиция, включая ноль. Снимок без изменений и повторная доставка не создают новую запись в Outbox.
+
+При удалении роли в Outbox записывается `guild.role.deleted` с идентификатором доменного события. Снимки затронутых участников, удаление роли и завершение Inbox фиксируются в одной транзакции. Поле `valid_from` содержит подтверждённое время изменения или время наблюдения, если точное время неизвестно. Для отправки записей Outbox в Kafka предстоит подключить `OutboxProcessor`.
 
 [Интеграционные тесты](tests/integration/infra/inbox_outbox/test_role.py) проверяют повторную доставку, отклонение конфликтов и повторную обработку после отката транзакции.
 
 ### Наблюдение участника
 
-[Фабрика](src/infra/adapters/observations/member_factory.py) проверяет метаданные Collector и преобразует сообщение в [ObserveGuildMemberCommand](src/application/command/member/observe_guild_member/command.py). Команда хранит данные. Перед загрузкой истории обработчик вызывает [валидатор](src/application/command/member/validator.py). Для Gateway поддерживаются `add`, `update` и `remove`. Снимок `snapshot` относится к сверке и требует `sync_id`.
+[Фабрика](src/infra/adapters/observations/member/factory.py) проверяет метаданные Collector и преобразует сообщение в [ObserveGuildMemberCommand](src/application/command/member/observe_guild_member/command.py). Команда хранит данные. Перед загрузкой истории обработчик вызывает [валидатор](src/application/command/member/validator.py). Для Gateway поддерживаются `add`, `update` и `remove`. Снимок `snapshot` относится к сверке и требует `sync_id`.
 
 [Обработчик команды](src/application/command/member/observe_guild_member/handler.py) сохраняет членство, роли и серверную карточку по паре `(guild_id, user_id)`. Глобальный профиль записывается по `user_id` при наличии блока `discord_profile`. Пропущенные поля сохраняют прежние значения. Пустая обёртка имени или хэша очищает поле. Отсутствие `roles` сохраняет известный набор, а пустой список снимает все роли.
 
@@ -160,11 +188,49 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 
 При выходе сохраняется время наблюдения и закрывается текущий период. Конфликтующий выход получает статус `FAILED` в Inbox. Повторное вступление открывает новый период. [Интеграционные тесты](tests/integration/infra/inbox_outbox/test_member.py) проверяют восстановление обоих потоков, повторную доставку и откат при сбое.
 
+### Сверка участников и ролей
+
+[Обработчик команды](src/application/command/directory_sync/observe_guild_directory_sync/handler.py) принимает границы обхода с `source=reconciliation` и `source_key=<sync_id>:<status>`. Один запуск относится к одному серверу и одной области `members` или `roles`.
+
+| Статус Collector | Обязательные поля результата |
+|---|---|
+| `started` | Оба поля отсутствуют |
+| `completed` | Только `item_count` в диапазоне uint32, включая ноль |
+| `failed` | Только `failure_code` длиной от 1 до 64 символов. Латинские буквы и цифры, после первого символа также допустимы точка, дефис и подчёркивание |
+
+[Агрегат](src/domain/aggregates/directory_sync/base.py) сохраняет начало и один исход. Границы принимаются в любом порядке доставки. У завершения позиция выше, а время наблюдения не раньше начала. Повтор той же границы сохраняет исходную версию. При противоречии Inbox отклоняет сообщение. Корректное сообщение о сбое обхода получает `PROCESSED`, сам запуск остаётся в состоянии `failed`.
+
+Когда получены обе границы, обработчик записывает результат [проверки](src/application/command/directory_sync/check.py) в лог. Когда непрерывная позиция сервера достигает завершения обхода, Guild автоматически проверяет его ещё раз. Если одно сообщение закрыло пропуск сразу для нескольких обходов, они проверяются в порядке завершения. В логе `Directory sync rechecked` указаны `sync_id`, позиция и результат расчёта. Для ручной сверки вызовите `await check.evaluate(run)` в транзакции с восстановленным агрегатом и `DirectorySyncCheck` из области запроса Dishka.
+
+| Результат | Значение |
+|---|---|
+| `waiting_for_start`, `running` | Отсутствует начало или результат обхода |
+| `failed` | Collector сообщил о сбое |
+| `incomplete` | Обработано меньше уникальных объектов, чем заявил Collector |
+| `conflict` | Объектов больше ожидаемого, область или позиции противоречат границам либо разные снимки используют одну позицию или идентификатор наблюдения |
+| `matched` | Число уникальных объектов совпало, в том числе для пустого обхода |
+
+Снимок без изменений учитывается один раз, даже если его обработка не создала события в Event Store. `matched` подтверждает только число уникальных снимков. Для `members` после совпадения и достижения конечной позиции [reader](src/infra/readers/directory_sync.py) отдельно вычисляет `member_count`. Последнее по позиции наблюдение участника внутри обхода определяет его присутствие. Учитываются снимки этого запуска и живые `add`, `update`, `remove`. События после завершения обхода результат не меняют. Ноль означает пустой список, `None` — отсутствие расчёта.
+
+Для повторной сверки сохраняйте исходные сообщения Inbox. Результат вычисляется по запросу и попадает в лог, публикация `guild.member_sync.*` и закрытие отсутствующих членств пока не выполняются. [Интеграционные тесты](tests/integration/infra/inbox_outbox/test_directory_sync.py) охватывают позднюю доставку, повтор, живые изменения, ошибку и откат.
+
+### Позиции каталога Collector
+
+Примените [ревизию 0005](src/infra/db/migrations/versions/0005_directory_positions.py) через `just migrate` перед запуском обработчиков. Она восстанавливает позиции из обработанных сообщений Inbox подписки `COMMAND`. Если существующие данные содержат разные наблюдения на одной позиции или противоречивые повторы одного `observation_id`, уникальные ограничения остановят миграцию. Перед повторным запуском сверьте эти сообщения с журналом Collector.
+
+[Маршрутизатор](src/infra/adapters/observations/directory.py) использует одну [проекцию](src/infra/projections/directory.py) для участников, ролей, аудита и границ сверки. Все четыре вида наблюдений имеют общий счётчик с единицы внутри сервера. В `directory_observations` сохраняется одна запись на позицию, включая снимки без изменений. `directory_progress.applied_position` хранит последнюю непрерывно применённую позицию. Пока нет позиции 1, результат равен нулю. При доставке 1, 3, 4, 2 результат последовательно равен 1, 1, 1, 4.
+
+Повтор с тем же `observation_id` и содержимым пропускается до вызова обработчика. Конфликт позиции или содержимого приводит к `FAILED`. Более старое изменение той же роли или участника отклоняется, даже если последнее наблюдение не создало события в Event Store. Отклонённая позиция остаётся пропуском. Для сравнения повторов сохраняйте исходные записи Inbox. Откат ревизии до `0004` удаляет обе таблицы проекции и сохраняет Inbox.
+
 ### Контрольные точки Collector
 
 [ObserveCoverageCommandHandler](src/application/command/coverage/observe_coverage/handler.py) записывает изменения покрытия по паре `(guild_id, activity_family)`. Для дедупликации используется входящий `event_id`. В `checkpoint.collector_version` сохраняется версия покрытия Collector. Версии начинаются с единицы и идут без разрывов. Новый номер версии сохраняется даже при неизменной позиции наблюдений. Пропущенная версия или откат позиции приводят к `FAILED` в Inbox. Поток остаётся на последней принятой версии. Для восстановления нужны недостающие сообщения и повторная обработка отклонённых версий по порядку.
 
-Для положительной позиции Collector передайте в `HistoryCoveragePolicy.covers` параметр `applied_position` с последней непрерывно применённой позицией наблюдений сервера. Без неё результат будет `False`. Подсчёт этой позиции по всем видам наблюдений ещё предстоит подключить. Подтверждение полноты журнала Guild требует собственного счётчика ревизий.
+Для проверки интервала получите [HistoryCoverageCheck](src/application/command/coverage/check.py) из области запроса Dishka и вызовите `await check.covers(coverage, start_at=start, end_at=end)` в транзакции чтения агрегата. Проверка получает позицию сервера через [DirectoryPositionReader](src/application/ports/readers/directory_position/reader.py). Контрольная точка может прийти раньше наблюдений. До закрытия пропуска результат будет `False`. Сама контрольная точка позицию каталога не продвигает.
+
+После применения недостающей версии верните следующую отклонённую запись в очередь через `await inbox.requeue_failed(event_id, subscription=InboxSubscription.COMMAND)` в транзакции. Метод возвращает `True` только при переходе из `FAILED` в `PENDING`. После фиксации используйте обычный `InboxProcessor`. Исходные идентификатор и данные сохраняются. [Тесты](tests/integration/infra/inbox_outbox/test_directory_positions.py) показывают восстановление после пропуска версии и позднюю доставку наблюдений.
+
+Публикация `guild.history.coverage_changed` требует отдельного счётчика ревизий журнала Guild.
 
 ## Разработка
 
