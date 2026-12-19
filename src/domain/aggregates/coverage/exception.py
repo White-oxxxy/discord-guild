@@ -82,3 +82,14 @@ class HistoryGapNotFoundException(GuildHistoryCoverageAggregateException):
     @property
     def message(self) -> str:
         return "Unknown history gap"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class CoverageVersionConflictException(GuildHistoryCoverageAggregateException):
+    @property
+    def message(self) -> str:
+        return "Collector coverage versions must be consecutive"

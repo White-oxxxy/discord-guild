@@ -24,15 +24,20 @@ class DiscordProfileAggregate(HistoryAggregate):
     last_observation: ProfileObservation | None = field(default=None, init=False)
     _profile_versions: dict[str, datetime] = field(default_factory=dict, init=False)
 
+    @property
+    def valid_from(self) -> datetime | None:
+        return max(self._profile_versions.values(), default=None)
+
     def observe(
         self,
         event: DiscordProfileDomainEvent,
     ) -> None:
-        self._check_stream(event)
-        ProfileHistoryValidator.validate_observation(self, event)
+        if not ProfileObservationPolicy.accepts(self, event):
+            self._check_stream(event)
+            ProfileHistoryValidator.validate_observation(self, event)
+            return
 
-        if ProfileObservationPolicy.accepts(self, event):
-            self._apply(event)
+        self._apply(event)
 
     @override
     def _when(
@@ -42,7 +47,6 @@ class DiscordProfileAggregate(HistoryAggregate):
         if not isinstance(event, DiscordProfileDomainEvent):
             raise InvalidProfileEventException()
 
-        self._check_stream(event)
         ProfileHistoryValidator.validate_event(self, event)
 
         self.profile, self._profile_versions = ProfileUpdatePolicy.merge(

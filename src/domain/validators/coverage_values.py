@@ -41,6 +41,9 @@ def validate_checkpoint(checkpoint: HistoryCheckpoint) -> None:
     require_utc(checkpoint.checked_through_at)
     require_position(checkpoint.stream_position, minimum=0)
 
+    if checkpoint.collector_version is not None:
+        require_position(checkpoint.collector_version)
+
     if checkpoint.checked_through_at < checkpoint.tracking_started_at:
         raise InvalidCoverageWindowException()
 

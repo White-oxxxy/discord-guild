@@ -6,6 +6,7 @@ from src.domain.aggregates.coverage.exception import (
 )
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
 from src.domain.validators.values import require_utc
+from src.domain.values.coverage.base import HistoryGap
 
 if TYPE_CHECKING:
     from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
@@ -22,7 +23,7 @@ class HistoryCoveragePolicy:
 
         gap = event.gap
 
-        return gap is not None and gap != coverage.gaps.get(gap.gap_id)
+        return isinstance(gap, HistoryGap) and gap != coverage.gaps.get(gap.gap_id)
 
     @staticmethod
     def covers(
@@ -30,6 +31,7 @@ class HistoryCoveragePolicy:
         *,
         start_at: datetime,
         end_at: datetime,
+        applied_position: int | None = None,
     ) -> bool:
         require_utc(start_at)
         require_utc(end_at)
@@ -42,6 +44,16 @@ class HistoryCoveragePolicy:
         if checkpoint is None or (
             start_at < checkpoint.tracking_started_at
             or end_at > checkpoint.checked_through_at
+        ):
+            return False
+
+        if (
+            checkpoint.collector_version is not None
+            and checkpoint.stream_position > 0
+            and (
+                type(applied_position) is not int
+                or applied_position < checkpoint.stream_position
+            )
         ):
             return False
 

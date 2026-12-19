@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -7,6 +8,7 @@ import pytest
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
 from src.domain.aggregates.coverage.exception import (
     CoverageStreamMismatchException,
+    CoverageVersionConflictException,
     HistoryGapNotFoundException,
     InvalidCheckpointException,
     InvalidGapTransitionException,
@@ -15,7 +17,7 @@ from src.domain.aggregates.coverage.exception import (
 from src.domain.aggregates.exception import DifferentAggregatesEventsInStreamException
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
 from src.domain.policies.coverage import HistoryCoveragePolicy
-from src.domain.validators.coverage import require_gap
+from src.domain.validators.coverage import HistoryCoverageValidator, require_gap
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.coverage.base import (
     GapInterval,
@@ -320,3 +322,59 @@ def test_replay_skips_policy_and_preserves_gap_when_checkpoint_advances(
     assert restored.gaps == {gap.gap_id: gap}
     assert restored.current_version == restored.loaded_version == AggregateVersion(2)
     assert restored.pull_events() == []
+
+
+def test_coverage_validates_stream_on_duplicate_and_replay(
+    coverage: GuildHistoryCoverageAggregate,
+    coverage_event: GuildHistoryCoverageChangedDomainEvent,
+) -> None:
+    with patch.object(
+        HistoryCoverageValidator,
+        "validate_event",
+        wraps=HistoryCoverageValidator.validate_event,
+    ) as validate:
+        coverage.observe(coverage_event)
+        validate.assert_called_once_with(None, coverage_event)
+
+    foreign = replace(
+        coverage_event,
+        key=replace(coverage_event.key, family=HistoryFamily.AUDIT),
+        aggregate_version=coverage.current_version.bump(),
+    )
+
+    with pytest.raises(CoverageStreamMismatchException):
+        coverage.observe(foreign)
+
+    with pytest.raises(CoverageStreamMismatchException):
+        GuildHistoryCoverageAggregate.rehydrate([coverage_event, foreign])
+
+    assert coverage.pull_events() == [coverage_event]
+
+
+@pytest.mark.parametrize("version", [None, 1, 3])
+def test_collector_version_cannot_skip_or_reset_during_replay(
+    coverage: GuildHistoryCoverageAggregate,
+    coverage_event: GuildHistoryCoverageChangedDomainEvent,
+    version: int | None,
+) -> None:
+    first = replace(
+        coverage_event,
+        checkpoint=replace(coverage_event.checkpoint, collector_version=1),
+    )
+    coverage.observe(first)
+    invalid = replace(
+        first,
+        aggregate_version=first.aggregate_version.bump(),
+        checkpoint=replace(
+            first.checkpoint, collector_version=version, stream_position=43
+        ),
+    )
+
+    with pytest.raises(CoverageVersionConflictException):
+        coverage.observe(invalid)
+
+    with pytest.raises(CoverageVersionConflictException):
+        GuildHistoryCoverageAggregate.rehydrate([first, invalid])
+
+    assert coverage.checkpoint == first.checkpoint
+    assert coverage.pull_events() == [first]

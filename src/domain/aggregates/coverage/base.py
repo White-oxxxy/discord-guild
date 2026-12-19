@@ -32,11 +32,12 @@ class GuildHistoryCoverageAggregate(HistoryAggregate):
         self,
         event: GuildHistoryCoverageChangedDomainEvent,
     ) -> None:
-        self._check_stream(event)
-        HistoryCoverageValidator.validate_event(self.key, event)
+        if not HistoryCoveragePolicy.accepts(self, event):
+            self._check_stream(event)
+            HistoryCoverageValidator.validate_event(self.key, event)
+            return
 
-        if HistoryCoveragePolicy.accepts(self, event):
-            self._apply(event)
+        self._apply(event)
 
     @override
     def _when(
@@ -46,7 +47,6 @@ class GuildHistoryCoverageAggregate(HistoryAggregate):
         if not isinstance(event, GuildHistoryCoverageChangedDomainEvent):
             raise InvalidCoverageEventException()
 
-        self._check_stream(event)
         HistoryCoverageValidator.validate_event(self.key, event)
         HistoryCoverageValidator.validate_checkpoint(
             self.checkpoint,

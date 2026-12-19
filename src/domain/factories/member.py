@@ -4,7 +4,6 @@ from uuid import UUID
 
 from src.domain.aggregates.member.exception import (
     InvalidFactRevisionException,
-    InvalidRoleChangeException,
     MembershipConflictException,
 )
 from src.domain.entities.member import MemberFact
@@ -22,8 +21,7 @@ from src.domain.event.member import (
     MemberRoleRemovedDomainEvent,
 )
 from src.domain.policies.member import MemberObservationPolicy
-from src.domain.validators.member import MemberHistoryValidator, validate_presence
-from src.domain.validators.values import require_utc, require_uuid
+from src.domain.validators.member import MemberHistoryValidator
 from src.domain.values.entity import EntityIdValue
 from src.domain.values.member.base import MemberObservation, MemberRoles
 from src.domain.values.profile.base import MemberProfile
@@ -45,9 +43,6 @@ class MemberEventFactory:
         profile_occurred_at: datetime | None = None,
         opening_fact: MemberFact | None = None,
     ) -> list[GuildMemberDomainEvent]:
-        validate_presence(joined, joined_at, roles)
-        MemberHistoryValidator.validate_observation(member, observation)
-
         if member.last_observation == observation:
             return []
 
@@ -64,6 +59,7 @@ class MemberEventFactory:
 
             events.append(opening)
             period = opening.membership_id
+
         elif joined_at is not None and MemberObservationPolicy.should_confirm_join(
             member,
             joined_at,
@@ -97,6 +93,9 @@ class MemberEventFactory:
                 )
             )
 
+        if not events:
+            MemberHistoryValidator.validate_observation(member, observation)
+
         return events
 
     @staticmethod
@@ -126,11 +125,6 @@ class MemberEventFactory:
         membership_id: UUID,
         roles: MemberRoles,
     ) -> list[GuildMemberDomainEvent]:
-        if not isinstance(roles, MemberRoles):
-            raise InvalidRoleChangeException()
-
-        require_uuid(membership_id)
-
         if member.membership_id is not None and member.membership_id != membership_id:
             raise MembershipConflictException()
 
@@ -177,10 +171,19 @@ class MemberEventFactory:
         member: GuildMemberAggregate,
         observation: MemberObservation,
         membership_id: UUID,
+        *,
+        joined_at: datetime | None = None,
     ) -> list[GuildMemberDomainEvent]:
-        require_uuid(membership_id)
-
-        if member.membership_id != membership_id:
+        if (
+            member.membership_id != membership_id
+            or member.opened_at is None
+            or observation.observed_at < member.opened_at
+            or (
+                joined_at is not None
+                and member.joined_at is not None
+                and joined_at != member.joined_at
+            )
+        ):
             raise MembershipConflictException()
 
         roles = member.roles.ids if member.roles is not None else frozenset()
@@ -212,9 +215,6 @@ class MemberEventFactory:
         observation: MemberObservation,
         occurred_at: datetime,
     ) -> MemberFactTimeConfirmedDomainEvent | None:
-        MemberHistoryValidator.validate_observation(member, observation)
-        require_utc(occurred_at)
-
         if not MemberObservationPolicy.should_confirm(
             member,
             fact,

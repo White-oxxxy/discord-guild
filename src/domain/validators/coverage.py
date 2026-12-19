@@ -3,6 +3,7 @@ from uuid import UUID
 
 from src.domain.aggregates.coverage.exception import (
     CoverageStreamMismatchException,
+    CoverageVersionConflictException,
     HistoryGapNotFoundException,
     InvalidCheckpointException,
     InvalidCoverageEventException,
@@ -34,9 +35,6 @@ class HistoryCoverageValidator:
         key: CoverageKey | None,
         event: GuildHistoryCoverageChangedDomainEvent,
     ) -> None:
-        if not isinstance(event, GuildHistoryCoverageChangedDomainEvent):
-            raise InvalidCoverageEventException()
-
         if not isinstance(event.key, CoverageKey) or (
             key is not None and event.key != key
         ):
@@ -52,6 +50,13 @@ class HistoryCoverageValidator:
         previous: HistoryCheckpoint | None,
         incoming: HistoryCheckpoint,
     ) -> None:
+        version = previous.collector_version if previous is not None else None
+
+        if (
+            version is not None or incoming.collector_version is not None
+        ) and incoming.collector_version != (version or 0) + 1:
+            raise CoverageVersionConflictException()
+
         if previous is not None and (
             incoming.tracking_started_at != previous.tracking_started_at
             or incoming.checked_through_at < previous.checked_through_at

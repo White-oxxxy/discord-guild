@@ -6,7 +6,6 @@ from uuid import UUID
 from src.domain.aggregates.member.exception import (
     InvalidFactRevisionException,
     InvalidMemberEventException,
-    InvalidMemberPresenceException,
     InvalidRoleChangeException,
     MemberObservationConflictException,
     MembershipConflictException,
@@ -29,37 +28,12 @@ from src.domain.event.member import (
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleRemovedDomainEvent,
 )
-from src.domain.validators.values import require_position, require_utc, require_uuid
-from src.domain.values.member.base import MemberKey, MemberObservation, MemberRoles
+from src.domain.values.member.base import MemberObservation
 from src.domain.values.profile.base import MemberProfile
 from src.domain.values.role import RoleDiscordIdValue
 
 if TYPE_CHECKING:
     from src.domain.aggregates.member.base import GuildMemberAggregate
-
-
-def validate_key(
-    key: MemberKey | None,
-    observation: MemberObservation,
-) -> None:
-    if not isinstance(observation, MemberObservation) or (
-        key is not None and observation.key != key
-    ):
-        raise MemberStreamMismatchException()
-
-
-def validate_presence(
-    joined: bool,
-    joined_at: datetime | None,
-    roles: MemberRoles | None,
-) -> None:
-    if type(joined) is not bool or (
-        roles is not None and not isinstance(roles, MemberRoles)
-    ):
-        raise InvalidMemberPresenceException()
-
-    if joined_at is not None:
-        require_utc(joined_at)
 
 
 class MemberHistoryValidator:
@@ -68,9 +42,11 @@ class MemberHistoryValidator:
         member: GuildMemberAggregate,
         evidence: MemberObservation,
     ) -> None:
-        validate_key(member.key, evidence)
+        if member.key is not None and member.key != evidence.key:
+            raise MemberStreamMismatchException()
 
         last = member.last_observation
+
         if last is None or evidence == last:
             return
 
@@ -86,13 +62,8 @@ class MemberHistoryValidator:
         event: GuildMemberDomainEvent,
     ) -> None:
         MemberHistoryValidator.validate_observation(member, event.observation)
-        require_uuid(event.membership_id)
 
         if isinstance(event, MemberFactTimeConfirmedDomainEvent):
-            require_uuid(event.fact_id)
-            require_position(event.revision, minimum=2)
-            require_utc(event.occurred_at)
-
             if member.last_observation is None or (
                 event.fact_id == member.membership_id
                 and event.membership_id != member.membership_id
@@ -102,16 +73,13 @@ class MemberHistoryValidator:
             return
 
         if (
-            isinstance(event, GuildMemberFactDomainEvent)
-            and event.occurred_at is not None
-        ):
-            require_utc(event.occurred_at)
-
-            if isinstance(
+            isinstance(
                 event,
                 (GuildMemberDiscoveredDomainEvent, MemberRoleDiscoveredDomainEvent),
-            ):
-                raise InvalidMemberEventException()
+            )
+            and event.occurred_at is not None
+        ):
+            raise InvalidMemberEventException()
 
         if isinstance(
             event,
@@ -129,9 +97,6 @@ class MemberHistoryValidator:
             case GuildMemberProfileChangedDomainEvent():
                 if not isinstance(event.profile, MemberProfile):
                     raise InvalidMemberEventException()
-
-                if event.occurred_at is not None:
-                    require_utc(event.occurred_at)
 
             case GuildMemberLeftDomainEvent():
                 if member.roles is not None and member.roles.ids:

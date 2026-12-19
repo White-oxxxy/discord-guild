@@ -82,14 +82,3 @@ class InvalidMemberEventException(GuildMemberAggregateException):
     @property
     def message(self) -> str:
         return "Invalid guild member event"
-
-
-@dataclass(
-    frozen=True,
-    slots=True,
-    eq=False,
-)
-class InvalidMemberPresenceException(GuildMemberAggregateException):
-    @property
-    def message(self) -> str:
-        return "Invalid member presence observation"

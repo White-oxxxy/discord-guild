@@ -51,6 +51,7 @@ class HistoryCheckpoint(CompositeValueObject):
     tracking_started_at: datetime
     checked_through_at: datetime
     stream_position: int
+    collector_version: int | None = None
 
     def __post_init__(self) -> None:
         validate_checkpoint(self)

@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 
@@ -15,6 +16,7 @@ from src.domain.event.profile import (
 )
 from src.domain.factories.profile import DiscordProfileEventFactory
 from src.domain.policies.profile import ProfileObservationPolicy
+from src.domain.validators.profile import ProfileHistoryValidator
 from src.domain.values.profile.base import UNSET, DiscordProfile
 from tests.factories.history import profile_observation
 
@@ -146,7 +148,13 @@ def test_profile_stream_boundaries(
         profile_observation(1),
         DiscordProfile(username="alice"),
     )
-    profile.observe(first)
+    with patch.object(
+        ProfileHistoryValidator,
+        "validate_observation",
+        wraps=ProfileHistoryValidator.validate_observation,
+    ) as validate:
+        profile.observe(first)
+        validate.assert_called_once_with(profile, first)
 
     other = DiscordProfileEventFactory.from_observation(
         profile,
@@ -154,8 +162,22 @@ def test_profile_stream_boundaries(
         first.profile,
     )
 
+    original_version = other.aggregate_version
+
     with pytest.raises(ProfileStreamMismatchException):
         profile.observe(other)
+
+    assert other.aggregate_version == original_version
+
+    duplicate = replace(
+        other,
+        observation=replace(
+            other.observation, observation_id=first.observation.observation_id
+        ),
+    )
+
+    with pytest.raises(ProfileStreamMismatchException):
+        profile.observe(duplicate)
 
     with pytest.raises(DifferentAggregatesEventsInStreamException):
         profile.observe(replace(first, aggregate_id=profile.new_stream_id()))

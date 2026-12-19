@@ -44,11 +44,12 @@ class GuildMemberAggregate(HistoryAggregate):
         self,
         event: GuildMemberDomainEvent,
     ) -> None:
-        self._check_stream(event)
-        MemberHistoryValidator.validate_observation(self, event.observation)
+        if not MemberObservationPolicy.accepts(self, event):
+            self._check_stream(event)
+            MemberHistoryValidator.validate_observation(self, event.observation)
+            return
 
-        if MemberObservationPolicy.accepts(self, event):
-            self._apply(event)
+        self._apply(event)
 
     @override
     def _when(
@@ -58,7 +59,6 @@ class GuildMemberAggregate(HistoryAggregate):
         if not isinstance(event, GuildMemberDomainEvent):
             raise InvalidMemberEventException()
 
-        self._check_stream(event)
         MemberHistoryValidator.validate_event(self, event)
 
         match event:

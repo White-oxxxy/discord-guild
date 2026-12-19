@@ -76,17 +76,22 @@ class Aggregate(
 
         return aggregate
 
+    def _check_stream(self, event: DomainEvent) -> None:
+        if event.aggregate_id != self.id:
+            raise DifferentAggregatesEventsInStreamException()
+
     def _apply(
         self,
         event: DomainEvent,
     ) -> None:
-        if event.aggregate_id != self.id:
-            raise DifferentAggregatesEventsInStreamException()
+        self._check_stream(event)
 
-        event.aggregate_version = self._version.bump()
+        next_version = self._version.bump()
         self._when(event)
+
+        event.aggregate_version = next_version
         self.register_event(event)
-        self._version = event.aggregate_version
+        self._version = next_version
 
         if (
             self._loaded_version.value == 0

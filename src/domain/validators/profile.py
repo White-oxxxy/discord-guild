@@ -9,7 +9,6 @@ from src.domain.event.profile import (
     DiscordProfileDiscoveredDomainEvent,
     DiscordProfileDomainEvent,
 )
-from src.domain.validators.values import require_utc
 from src.domain.values.profile.base import DiscordProfile
 
 if TYPE_CHECKING:
@@ -34,9 +33,6 @@ class ProfileHistoryValidator:
         event: DiscordProfileDomainEvent,
     ) -> None:
         ProfileHistoryValidator.validate_observation(aggregate, event)
-
-        if event.occurred_at is not None:
-            require_utc(event.occurred_at)
 
         expected = (
             DiscordProfileDiscoveredDomainEvent
