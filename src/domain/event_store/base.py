@@ -53,6 +53,7 @@ class DomainEventTypeMap:
 class AggregateType(StrEnum):
     DISCORD_PROFILE = "DiscordProfile"
     GUILD_MEMBER = "GuildMember"
+    GUILD_ROLE = "GuildRole"
     GUILD_HISTORY_COVERAGE = "GuildHistoryCoverage"
 
 

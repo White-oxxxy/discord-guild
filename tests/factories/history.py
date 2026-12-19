@@ -4,6 +4,7 @@ from uuid import uuid4
 from src.domain.entities.member import MemberFact
 from src.domain.event.member import GuildMemberFactDomainEvent
 from src.domain.values.entity import EntityIdValue
+from src.domain.values.guild_role.base import RoleKey, RoleObservation
 from src.domain.values.member.base import (
     Delivery,
     MemberKey,
@@ -58,4 +59,18 @@ def fact(
         revision=1,
         occurred_at=event.occurred_at,
         joined_at=joined_at,
+    )
+
+
+def role_observation(
+    key: RoleKey,
+    position: int,
+) -> RoleObservation:
+    return RoleObservation(
+        key=key,
+        observation_id=uuid4(),
+        stream_position=position,
+        source=Source.GATEWAY,
+        delivery=Delivery.LIVE,
+        observed_at=datetime(2026, 12, 2, tzinfo=UTC) + timedelta(seconds=position),
     )

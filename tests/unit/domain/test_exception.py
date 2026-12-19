@@ -16,6 +16,10 @@ from src.domain.aggregates.profile.exception import (
     DiscordProfileAggregateException,
     InvalidProfileEventException,
 )
+from src.domain.aggregates.role.exception import (
+    GuildRoleAggregateException,
+    InvalidRoleEventException,
+)
 from src.domain.entities.exception import EntityException
 from src.domain.event_store.exception import (
     EventStoreException,
@@ -27,6 +31,10 @@ from src.domain.values.coverage.exception import (
     InvalidGapIntervalException,
 )
 from src.domain.values.exception import ValueObjectException
+from src.domain.values.guild_role.exception import (
+    GuildRoleValueException,
+    InvalidRoleDetailsException,
+)
 from src.domain.values.member.exception import (
     GuildMemberValueException,
     InvalidMemberRolesException,
@@ -66,6 +74,16 @@ def test_exception_roots() -> None:
         (
             InvalidProfileFieldsException(),
             ProfileValueException,
+            ValueObjectException,
+        ),
+        (
+            InvalidRoleEventException(),
+            GuildRoleAggregateException,
+            AggregateException,
+        ),
+        (
+            InvalidRoleDetailsException(),
+            GuildRoleValueException,
             ValueObjectException,
         ),
         (

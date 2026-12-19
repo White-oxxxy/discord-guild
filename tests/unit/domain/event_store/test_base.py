@@ -55,6 +55,7 @@ def test_global_profile_requires_user_id(entity_id: str) -> None:
     ("aggregate_type", "entity_id"),
     [
         (AggregateType.GUILD_MEMBER, "22"),
+        (AggregateType.GUILD_ROLE, "33"),
         (AggregateType.GUILD_HISTORY_COVERAGE, HistoryFamily.MEMBERSHIP.value),
     ],
 )

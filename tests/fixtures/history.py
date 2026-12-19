@@ -6,6 +6,7 @@ import pytest
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.profile.base import DiscordProfileAggregate
+from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
 from src.domain.values.coverage.base import (
     CoverageKey,
@@ -16,7 +17,9 @@ from src.domain.values.coverage.base import (
     HistoryGap,
 )
 from src.domain.values.guild import GuildDiscordIdValue
+from src.domain.values.guild_role.base import RoleKey
 from src.domain.values.member.base import MemberKey
+from src.domain.values.role import RoleDiscordIdValue
 from src.domain.values.user import UserDiscordIdValue
 
 
@@ -82,3 +85,16 @@ def gap(checkpoint: HistoryCheckpoint) -> HistoryGap:
         opened_at=start,
         remaining=(GapInterval(start_at=start),),
     )
+
+
+@pytest.fixture
+def role_key() -> RoleKey:
+    return RoleKey(
+        guild_id=GuildDiscordIdValue("11"),
+        role_id=RoleDiscordIdValue("33"),
+    )
+
+
+@pytest.fixture
+def role() -> GuildRoleAggregate:
+    return GuildRoleAggregate(id=GuildRoleAggregate.new_stream_id())
