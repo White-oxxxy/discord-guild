@@ -7,6 +7,7 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.observations.coverage import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.adapters.observations.member import MemberObservedHandler
 
@@ -15,6 +16,7 @@ class InboxOutboxProvider(Provider):
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
     member_observed = provide(MemberObservedHandler, scope=Scope.REQUEST)
+    coverage_changed = provide(CoverageChangedHandler, scope=Scope.REQUEST)
     directory = provide(DirectoryObservationHandler, scope=Scope.REQUEST)
 
     @provide(scope=Scope.REQUEST)

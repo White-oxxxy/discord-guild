@@ -21,6 +21,13 @@ from src.infra.adapters.inbox_outbox.mappers import (
     OutboxEventMapper,
 )
 from src.infra.adapters.inbox_outbox.validator import IntegrationEventValidator
+from src.infra.adapters.observations.coverage_convertor import (
+    CoverageObservationConvertor,
+)
+from src.infra.adapters.observations.coverage_factory import CoverageCommandFactory
+from src.infra.adapters.observations.coverage_validator import (
+    CoverageObservationValidator,
+)
 from src.infra.adapters.observations.member_convertor import MemberObservationConvertor
 from src.infra.adapters.observations.member_factory import MemberCommandFactory
 from src.infra.adapters.observations.member_validator import MemberObservationValidator
@@ -44,3 +51,6 @@ class ConvertorsProvider(Provider):
     member_validator = provide(MemberObservationValidator, scope=Scope.APP)
     member_observation = provide(MemberObservationConvertor, scope=Scope.APP)
     member_command_factory = provide(MemberCommandFactory, scope=Scope.APP)
+    coverage_validator = provide(CoverageObservationValidator, scope=Scope.APP)
+    coverage_observation = provide(CoverageObservationConvertor, scope=Scope.APP)
+    coverage_command_factory = provide(CoverageCommandFactory, scope=Scope.APP)
