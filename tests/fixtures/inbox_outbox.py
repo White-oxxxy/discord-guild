@@ -1,6 +1,6 @@
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper, OutboxEventMapper
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildMemberAuditObservedIntegrationEvent,
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
     ObservedDiscordProfile,
@@ -78,6 +79,32 @@ def member_observed() -> GuildMemberObservedIntegrationEvent:
         member_profile=ObservedMemberProfile(
             nickname=ObservedProfileText(value="Alice"),
         ),
+    )
+
+
+@pytest.fixture
+def member_audit(
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> GuildMemberAuditObservedIntegrationEvent:
+    observation_id = uuid4()
+    observed_at = member_observed.observed_at + timedelta(days=1)
+
+    return GuildMemberAuditObservedIntegrationEvent(
+        aggregate_id=str(observation_id),
+        observation_id=observation_id,
+        accurate_at=observed_at,
+        observed_at=observed_at,
+        guild_id="11",
+        user_id="22",
+        source="audit",
+        source_key="11:55",
+        delivery="import",
+        stream_position=member_observed.stream_position + 10,
+        action="role_update",
+        audit_entry_id="55",
+        audit_created_at=member_observed.observed_at + timedelta(seconds=1),
+        added_role_ids=("66",),
+        removed_role_ids=("44",),
     )
 
 

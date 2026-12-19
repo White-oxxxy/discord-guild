@@ -31,6 +31,15 @@ from src.infra.adapters.observations.coverage.validator import (
 from src.infra.adapters.observations.member.convertor import MemberObservationConvertor
 from src.infra.adapters.observations.member.factory import MemberCommandFactory
 from src.infra.adapters.observations.member.validator import MemberObservationValidator
+from src.infra.adapters.observations.member_audit.convertor import (
+    MemberAuditObservationConvertor,
+)
+from src.infra.adapters.observations.member_audit.factory import (
+    MemberAuditCommandFactory,
+)
+from src.infra.adapters.observations.member_audit.validator import (
+    MemberAuditObservationValidator,
+)
 from src.infra.adapters.observations.role.convertor import RoleObservationConvertor
 from src.infra.adapters.observations.role.factory import RoleCommandFactory
 from src.infra.adapters.observations.role.validator import RoleObservationValidator
@@ -54,6 +63,9 @@ class ConvertorsProvider(Provider):
     member_validator = provide(MemberObservationValidator, scope=Scope.APP)
     member_observation = provide(MemberObservationConvertor, scope=Scope.APP)
     member_command_factory = provide(MemberCommandFactory, scope=Scope.APP)
+    member_audit_validator = provide(MemberAuditObservationValidator, scope=Scope.APP)
+    member_audit_observation = provide(MemberAuditObservationConvertor, scope=Scope.APP)
+    member_audit_command_factory = provide(MemberAuditCommandFactory, scope=Scope.APP)
     role_validator = provide(RoleObservationValidator, scope=Scope.APP)
     role_observation = provide(RoleObservationConvertor, scope=Scope.APP)
     role_command_factory = provide(RoleCommandFactory, scope=Scope.APP)
