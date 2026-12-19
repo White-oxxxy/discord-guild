@@ -1,0 +1,37 @@
+from src.domain.event import coverage, member, profile, role
+from src.domain.event.history import HistoryDomainEvent
+from src.domain.event_store.base import DomainEventTypeMap
+
+HISTORY_EVENTS: tuple[type[HistoryDomainEvent], ...] = (
+    profile.DiscordProfileDiscoveredDomainEvent,
+    profile.DiscordProfileChangedDomainEvent,
+    member.GuildMemberDiscoveredDomainEvent,
+    member.GuildMemberJoinedDomainEvent,
+    member.GuildMemberLeftDomainEvent,
+    member.GuildMemberProfileChangedDomainEvent,
+    member.EmptyRolesDiscoveredDomainEvent,
+    member.MemberRoleDiscoveredDomainEvent,
+    member.MemberRoleAssignedDomainEvent,
+    member.MemberRoleRemovedDomainEvent,
+    member.MemberRoleDeletedDomainEvent,
+    member.MemberRoleEndedWithMembershipDomainEvent,
+    member.MemberFactTimeConfirmedDomainEvent,
+    role.GuildRoleDiscoveredDomainEvent,
+    role.GuildRoleCreatedDomainEvent,
+    role.GuildRoleChangedDomainEvent,
+    role.GuildRoleDeletedDomainEvent,
+    coverage.GuildHistoryCoverageChangedDomainEvent,
+)
+
+
+def create_domain_event_type_map() -> DomainEventTypeMap:
+    contracts = DomainEventTypeMap()
+
+    for event_class in HISTORY_EVENTS:
+        contracts.register(
+            event_name=event_class.event_name,
+            version=1,
+            event_class=event_class,
+        )
+
+    return contracts

@@ -1,5 +1,9 @@
-from dishka import Provider, Scope
-from sqlalchemy.ext.asyncio import AsyncEngine
+from dishka import Provider, Scope, from_context
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+
+class SessionContextProvider(Provider):
+    session = from_context(AsyncSession, scope=Scope.REQUEST, override=True)
 
 
 def engine_provider(engine: AsyncEngine) -> Provider:

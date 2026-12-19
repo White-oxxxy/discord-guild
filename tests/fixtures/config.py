@@ -5,6 +5,7 @@ import pytest
 from dishka import AsyncContainer
 
 from src.bootstrap.ioc.container import create_container
+from tests.ioc.database import SessionContextProvider
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ async def container(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[AsyncContainer]:
     monkeypatch.setenv("CONFIG_PATH", str(config_path))
-    app = create_container()
+    app = create_container(SessionContextProvider())
 
     try:
         yield app
