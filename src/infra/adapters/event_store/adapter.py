@@ -29,6 +29,7 @@ from src.infra.adapters.log.context import LogContext
 from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
 from src.infra.db.models.event_store import AggregateStreamModel, DomainEventModel
 from src.infra.db.policies.stream import StreamKeyPolicy
+from src.infra.projections.member_role import ActiveMemberRoleProjection
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +39,7 @@ class SQLAlchemyEventStoreAdapter(EventStore):
     _session: AsyncSession
     _streams: AggregateStreamModelConvertor
     _events: DomainEventModelMapper
+    _member_roles: ActiveMemberRoleProjection
 
     @override
     async def find_stream(self, key: StreamKey) -> EntityIdValue | None:
@@ -281,6 +283,9 @@ class SQLAlchemyEventStoreAdapter(EventStore):
             try:
                 self._session.add_all(models)
                 await self._session.flush()
+
+                if key.aggregate_type is AggregateType.GUILD_MEMBER:
+                    await self._member_roles.apply(events)
 
             except IntegrityError as err:
                 logger.error(
