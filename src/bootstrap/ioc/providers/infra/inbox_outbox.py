@@ -10,12 +10,14 @@ from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.observations.coverage import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.adapters.observations.member import MemberObservedHandler
+from src.infra.adapters.observations.role import RoleObservedHandler
 
 
 class InboxOutboxProvider(Provider):
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
     member_observed = provide(MemberObservedHandler, scope=Scope.REQUEST)
+    role_observed = provide(RoleObservedHandler, scope=Scope.REQUEST)
     coverage_changed = provide(CoverageChangedHandler, scope=Scope.REQUEST)
     directory = provide(DirectoryObservationHandler, scope=Scope.REQUEST)
 

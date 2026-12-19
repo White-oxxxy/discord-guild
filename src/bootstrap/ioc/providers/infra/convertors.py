@@ -31,6 +31,9 @@ from src.infra.adapters.observations.coverage_validator import (
 from src.infra.adapters.observations.member_convertor import MemberObservationConvertor
 from src.infra.adapters.observations.member_factory import MemberCommandFactory
 from src.infra.adapters.observations.member_validator import MemberObservationValidator
+from src.infra.adapters.observations.role_convertor import RoleObservationConvertor
+from src.infra.adapters.observations.role_factory import RoleCommandFactory
+from src.infra.adapters.observations.role_validator import RoleObservationValidator
 
 
 class ConvertorsProvider(Provider):
@@ -51,6 +54,9 @@ class ConvertorsProvider(Provider):
     member_validator = provide(MemberObservationValidator, scope=Scope.APP)
     member_observation = provide(MemberObservationConvertor, scope=Scope.APP)
     member_command_factory = provide(MemberCommandFactory, scope=Scope.APP)
+    role_validator = provide(RoleObservationValidator, scope=Scope.APP)
+    role_observation = provide(RoleObservationConvertor, scope=Scope.APP)
+    role_command_factory = provide(RoleCommandFactory, scope=Scope.APP)
     coverage_validator = provide(CoverageObservationValidator, scope=Scope.APP)
     coverage_observation = provide(CoverageObservationConvertor, scope=Scope.APP)
     coverage_command_factory = provide(CoverageCommandFactory, scope=Scope.APP)

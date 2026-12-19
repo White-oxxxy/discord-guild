@@ -8,12 +8,14 @@ from src.infra.adapters.message_broker.integration_events.base import (
 )
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
+    GuildRoleObservedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
 from src.infra.adapters.observations.coverage import CoverageChangedHandler
 from src.infra.adapters.observations.member import MemberObservedHandler
+from src.infra.adapters.observations.role import RoleObservedHandler
 
 
 @dataclass(
@@ -22,12 +24,16 @@ from src.infra.adapters.observations.member import MemberObservedHandler
 )
 class DirectoryObservationHandler:
     _member: MemberObservedHandler
+    _role: RoleObservedHandler
     _coverage: CoverageChangedHandler
 
     async def handle(self, event: BaseIntegrationEvent) -> None:
         match event:
             case GuildMemberObservedIntegrationEvent():
                 await self._member.handle(event)
+
+            case GuildRoleObservedIntegrationEvent():
+                await self._role.handle(event)
 
             case CollectionCoverageChangedIntegrationEvent():
                 await self._coverage.handle(event)
