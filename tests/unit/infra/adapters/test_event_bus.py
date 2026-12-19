@@ -1,23 +1,35 @@
 import logging
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from structlog.contextvars import get_contextvars
 
+from src.application.command.role.snapshots import RoleSnapshotFactory
 from src.application.event.member import DiscordProfileSnapshot
+from src.domain.aggregates.role.base import GuildRoleAggregate
+from src.domain.event.role import GuildRoleDeletedDomainEvent
+from src.domain.factories.role import GuildRoleEventFactory
+from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.profile.base import DiscordProfile
 from src.infra.adapters.event_bus import EventBusAdapter
 from src.infra.adapters.inbox_outbox.exception.outbox import (
     OutboxMessageAlreadyExistException,
 )
+from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.context import LogContext
 from src.infra.adapters.message_broker.integration_events.discord_profile import (
     DiscordProfileSnapshotIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.guild_role import (
+    GuildRoleDeletedIntegrationEvent,
+    GuildRoleSnapshotIntegrationEvent,
+)
+from tests.factories.history import role_observation
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -77,3 +89,59 @@ async def test_publish_logs_outbox_result(
     else:
         assert record.levelno == logging.DEBUG
         assert record.exc_info is None
+
+
+async def test_role_outbox_contract(
+    role: GuildRoleAggregate,
+    role_key: RoleKey,
+    outgoing: OutboxEventMapper,
+) -> None:
+    outbox = AsyncMock(spec=Outbox)
+    bus = EventBusAdapter(outbox)
+    first = role_observation(role_key, 1)
+    details = RoleDetails(name="Mods", position=0, color=42, permissions=2**65)
+    role.observe(GuildRoleEventFactory.from_observation(role, first, details))
+
+    await bus.publish(RoleSnapshotFactory.from_role(role))
+    snapshot = outbox.add.await_args_list[0].kwargs["event"]
+
+    assert isinstance(snapshot, GuildRoleSnapshotIntegrationEvent)
+    assert snapshot.aggregate_id == str(role.id.value)
+    assert snapshot.aggregate_version == 1
+    assert "Mods" not in repr(snapshot)
+
+    message = outgoing.to_message(snapshot)
+    assert message.payload == {
+        "guild_id": "11",
+        "role_id": "33",
+        "name": "Mods",
+        "position": 0,
+        "valid_from": first.observed_at.isoformat(),
+    }
+    assert outgoing.to_event(message) == snapshot
+
+    last = role_observation(role_key, 3)
+    occurred_at = last.observed_at - timedelta(seconds=1)
+    deletion = GuildRoleDeletedDomainEvent(
+        aggregate_id=role.id,
+        observation=replace(last, occurred_at=occurred_at),
+    )
+    role.observe(deletion)
+
+    await bus.publish(deletion)
+    deleted = outbox.add.await_args_list[1].kwargs["event"]
+
+    assert isinstance(deleted, GuildRoleDeletedIntegrationEvent)
+    assert deleted.aggregate_id == snapshot.aggregate_id
+    assert deleted.aggregate_version == 2
+    assert deleted.event_id == deletion.id
+    assert deleted.accurate_at == deletion.created_at
+    assert deleted.valid_from == occurred_at
+
+    message = outgoing.to_message(deleted)
+    assert message.payload == {
+        "guild_id": "11",
+        "role_id": "33",
+        "valid_from": occurred_at.isoformat(),
+    }
+    assert outgoing.to_event(message) == deleted

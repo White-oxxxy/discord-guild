@@ -64,7 +64,7 @@ async def test_invalid_role_command_before_loading_history(
 ) -> None:
     store = AsyncMock(spec=EventStore)
     handler = ObserveGuildRoleCommandHandler(
-        _event_store=store, _assignments=AsyncMock()
+        _event_store=store, _assignments=AsyncMock(), _event_bus=AsyncMock()
     )
 
     with pytest.raises(InvalidObservationException):

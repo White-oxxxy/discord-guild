@@ -43,6 +43,10 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
     GuildMemberSnapshotIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.guild_role import (
+    GuildRoleDeletedIntegrationEvent,
+    GuildRoleSnapshotIntegrationEvent,
+)
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.inbox import InboxMessageModel
@@ -70,6 +74,18 @@ async def _deliver(
         await inbox.add(event, subscription=InboxSubscription.COMMAND)
 
     assert await processor.process_next() == expected
+
+
+async def _role_publications(request: AsyncContainer) -> list[BaseIntegrationEvent]:
+    session = await request.get(AsyncSession)
+    mapper = await request.get(OutboxEventMapper)
+    rows = await session.scalars(
+        select(OutboxMessageModel)
+        .where(OutboxMessageModel.aggregate_type == "GuildRole")
+        .order_by(OutboxMessageModel.aggregate_version)
+    )
+
+    return [mapper.to_event(OutboxMessageModelConvertor.from_orm(row)) for row in rows]
 
 
 async def test_create_update_delete_and_redelivery(
@@ -118,6 +134,28 @@ async def test_create_update_delete_and_redelivery(
         assert role.creation_observed_at == role_observed.observed_at
         assert role.pull_events() == []
 
+        publications = await _role_publications(queue_request)
+        created, updated, closed = publications
+
+        assert [event.aggregate_version for event in publications] == [1, 2, 3]
+        assert all(event.aggregate_id == str(stream_id.value) for event in publications)
+        assert all(event.source_context == "GuildDirectory" for event in publications)
+        assert all(event.event_version == 1 for event in publications)
+
+        assert isinstance(created, GuildRoleSnapshotIntegrationEvent)
+        assert created.name == role_observed.name
+        assert created.position == 0
+        assert created.valid_from == role_observed.observed_at
+
+        assert isinstance(updated, GuildRoleSnapshotIntegrationEvent)
+        assert updated.name == changed.name
+        assert updated.position == changed.position
+        assert updated.valid_from == changed.observed_at
+
+        assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
+        assert closed.event_id == removal.id
+        assert closed.valid_from == deleted.observed_at
+
 
 async def test_snapshot_without_changes_keeps_inbox_position(
     queue_request: AsyncContainer,
@@ -153,6 +191,11 @@ async def test_snapshot_without_changes_keeps_inbox_position(
         assert isinstance(discovered, GuildRoleDiscoveredDomainEvent)
         assert discovered.observation.observation_id == first.observation_id
         assert discovered.observation.source == first.source
+
+        (snapshot,) = await _role_publications(queue_request)
+        assert isinstance(snapshot, GuildRoleSnapshotIntegrationEvent)
+        assert snapshot.valid_from == first.observed_at
+        assert snapshot.aggregate_version == 1
 
         message = await session.scalar(
             select(InboxMessageModel).where(
@@ -196,6 +239,10 @@ async def test_rejected_role_does_not_change_history(
         assert isinstance(opening, GuildRoleDiscoveredDomainEvent)
         assert opening.observation.observation_id == first.observation_id
 
+        (snapshot,) = await _role_publications(queue_request)
+        assert isinstance(snapshot, GuildRoleSnapshotIntegrationEvent)
+        assert snapshot.valid_from == first.observed_at
+
 
 async def test_rollback_role_and_retry(
     queue_request: AsyncContainer,
@@ -223,6 +270,7 @@ async def test_rollback_role_and_retry(
 
     async with manager.transaction():
         assert await store.find_stream(ROLE) is None
+        assert await _role_publications(queue_request) == []
         assert (
             await session.scalar(select(InboxMessageModel.status))
             == MessageStatus.PENDING
@@ -237,6 +285,8 @@ async def test_rollback_role_and_retry(
         assert stream_id is not None
         assert await store.has_observation(stream_id, role_observed.observation_id)
         assert len(await store.load(stream_id)) == 1
+        (snapshot,) = await _role_publications(queue_request)
+        assert isinstance(snapshot, GuildRoleSnapshotIntegrationEvent)
 
 
 async def test_delete_closes_only_active_assignments_in_one_guild(
@@ -313,12 +363,18 @@ async def test_delete_closes_only_active_assignments_in_one_guild(
         mapper = await queue_request.get(OutboxEventMapper)
         rows = await session.scalars(
             select(OutboxMessageModel).where(
-                OutboxMessageModel.event_id.not_in(initial)
+                OutboxMessageModel.event_id.not_in(initial),
+                OutboxMessageModel.aggregate_type == "GuildMember",
             )
         )
         snapshots = [
             mapper.to_event(OutboxMessageModelConvertor.from_orm(row)) for row in rows
         ]
+
+        (closed,) = await _role_publications(queue_request)
+        assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
+        assert closed.valid_from == deleted.observed_at
+        assert closed.aggregate_version == 1
 
         assert len(snapshots) == 2
         assert {snapshot.aggregate_id for snapshot in snapshots} == {
@@ -428,7 +484,11 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         assert await reader.active_members(role_key) == []
         assert await store.has_observation(stream_id, deleted.observation_id)
         current = set(await session.scalars(select(OutboxMessageModel.event_id)))
-        assert len(current - initial) == 1
+        assert len(current - initial) == 2
+
+        (closed,) = await _role_publications(queue_request)
+        assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
+        assert closed.event_id in current - initial
 
 
 async def test_concurrent_departure_and_role_deletion(

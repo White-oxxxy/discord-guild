@@ -9,8 +9,10 @@ from adaptix.conversion import (
 )
 
 from src.application.event.member import DiscordProfileSnapshot, GuildMemberSnapshot
+from src.application.event.role import GuildRoleSnapshot
 from src.application.ports.event_bus import PublishedEvent
 from src.domain.event.member import GuildMemberLeftDomainEvent
+from src.domain.event.role import GuildRoleDeletedDomainEvent
 from src.domain.values.member.base import MemberRoles
 from src.domain.values.profile.base import UNSET
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -23,6 +25,10 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
     GuildMembershipEndedIntegrationEvent,
     GuildMemberSnapshotIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.guild_role import (
+    GuildRoleDeletedIntegrationEvent,
+    GuildRoleSnapshotIntegrationEvent,
 )
 
 
@@ -40,6 +46,26 @@ def _roles(roles: MemberRoles | None) -> GuildMemberRoles | None:
 _SNAPSHOT = (
     link(P.aggregate_id, P.aggregate_id, coercer=str),
     allow_unlinked_optional(P.ANY),
+)
+
+
+_DOMAIN_EVENT = (
+    link(P.id, P.event_id),
+    link(
+        P.aggregate_id,
+        P.aggregate_id,
+        coercer=lambda identity: str(identity.value),
+    ),
+    link(
+        P.aggregate_version,
+        P.aggregate_version,
+        coercer=attrgetter("value"),
+    ),
+    link(
+        P.observation,
+        P.guild_id,
+        coercer=attrgetter("key.guild_id.value"),
+    ),
 )
 
 
@@ -88,22 +114,7 @@ class DirectoryEventConvertor:
     @staticmethod
     @impl_converter(
         recipe=[
-            link(P.id, P.event_id),
-            link(
-                P.aggregate_id,
-                P.aggregate_id,
-                coercer=lambda identity: str(identity.value),
-            ),
-            link(
-                P.aggregate_version,
-                P.aggregate_version,
-                coercer=attrgetter("value"),
-            ),
-            link(
-                P.observation,
-                P.guild_id,
-                coercer=attrgetter("key.guild_id.value"),
-            ),
+            *_DOMAIN_EVENT,
             link(
                 P.observation,
                 P.user_id,
@@ -123,6 +134,37 @@ class DirectoryEventConvertor:
         event: GuildMemberLeftDomainEvent,
     ) -> GuildMembershipEndedIntegrationEvent: ...
 
+    @staticmethod
+    @impl_converter(
+        recipe=[
+            link(P.details, P.name, coercer=attrgetter("name")),
+            link(P.details, P.position, coercer=attrgetter("position")),
+            *_SNAPSHOT,
+        ]
+    )
+    def from_role(
+        event: GuildRoleSnapshot,
+    ) -> GuildRoleSnapshotIntegrationEvent: ...
+
+    @staticmethod
+    @impl_converter(
+        recipe=[
+            *_DOMAIN_EVENT,
+            link(P.created_at, P.accurate_at),
+            link(P.observation, P.role_id, coercer=attrgetter("key.role_id.value")),
+            link(
+                P.observation,
+                P.valid_from,
+                coercer=lambda observation: observation.occurred_at
+                or observation.observed_at,
+            ),
+            allow_unlinked_optional(P.ANY),
+        ]
+    )
+    def from_role_deletion(
+        event: GuildRoleDeletedDomainEvent,
+    ) -> GuildRoleDeletedIntegrationEvent: ...
+
 
 def to_outbox_event(event: PublishedEvent) -> BaseIntegrationEvent:
     match event:
@@ -134,3 +176,9 @@ def to_outbox_event(event: PublishedEvent) -> BaseIntegrationEvent:
 
         case GuildMemberLeftDomainEvent():
             return DirectoryEventConvertor.from_departure(event)
+
+        case GuildRoleSnapshot():
+            return DirectoryEventConvertor.from_role(event)
+
+        case GuildRoleDeletedDomainEvent():
+            return DirectoryEventConvertor.from_role_deletion(event)

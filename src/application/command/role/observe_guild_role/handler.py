@@ -10,7 +10,9 @@ from src.application.command.role.observe_guild_role.command import (
 from src.application.command.role.observe_guild_role.exception import (
     ObservationIdentityConflictException,
 )
+from src.application.command.role.snapshots import RoleSnapshotFactory
 from src.application.command.role.validator import validate_role
+from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.exception import MemberObservationConflictException
 from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.aggregates.role.exception import GuildRoleAggregateException
@@ -31,6 +33,7 @@ logger = logging.getLogger(__name__)
 )
 class ObserveGuildRoleCommandHandler(ObservationHandler[ObserveGuildRoleCommand]):
     _assignments: RoleAssignmentCloser
+    _event_bus: EventBus
 
     @override
     async def handle(self, command: ObserveGuildRoleCommand) -> None:
@@ -95,3 +98,8 @@ class ObserveGuildRoleCommandHandler(ObservationHandler[ObserveGuildRoleCommand]
 
                 except MemberObservationConflictException as err:
                     raise ObservationIdentityConflictException() from err
+
+                await self._event_bus.publish(event)
+
+            else:
+                await self._event_bus.publish(RoleSnapshotFactory.from_role(role))

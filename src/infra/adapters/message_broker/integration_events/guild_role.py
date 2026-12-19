@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
@@ -26,7 +26,7 @@ class GuildRoleIntegrationEvent(GuildDirectoryIntegrationEvent):
 )
 class GuildRoleSnapshotIntegrationEvent(GuildRoleIntegrationEvent):
     event_type: Literal["guild.role.snapshot"] = "guild.role.snapshot"
-    name: str
+    name: str = field(repr=False)
     position: int
 
 
