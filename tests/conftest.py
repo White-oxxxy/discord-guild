@@ -1,1 +1,5 @@
-pytest_plugins = ("tests.fixtures.history",)
+pytest_plugins = (
+    "tests.fixtures.config",
+    "tests.fixtures.db",
+    "tests.fixtures.history",
+)

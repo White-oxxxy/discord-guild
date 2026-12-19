@@ -1,0 +1,12 @@
+[logging]
+level = "INFO"
+format = "json"
+
+[cockroach]
+host = "127.0.0.1"
+port = 26258
+database = "defaultdb"
+user = "root"
+pool_pre_ping = true
+hide_parameters = true
+expire_on_commit = false
