@@ -17,7 +17,7 @@ repos:
 
       - id: pytest
         name: pytest (unit and contract)
-        entry: uv run --locked pytest -q tests/unit tests/contract
+        entry: uv run --locked pytest -q --ignore=tests/integration
         language: system
         pass_filenames: false
         stages: [manual]
@@ -25,6 +25,7 @@ repos:
       - id: pytest-integration
         name: pytest (integration)
         entry: uv run --locked pytest -q tests/integration
+        files: ^tests/integration/
         language: system
         pass_filenames: false
         stages: [manual]
