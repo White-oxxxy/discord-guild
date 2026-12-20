@@ -14,8 +14,11 @@ from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberOpeningDomainEvent,
     GuildMemberProfileChangedDomainEvent,
+    MemberFactCorrectedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleDomainEvent,
+    MemberRoleEndingTimeConfirmedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
@@ -135,7 +138,21 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
             profile=MemberProfile(nickname=None, banner_hash="banner"),
         )
 
-    if issubclass(event_class, MemberFactTimeConfirmedDomainEvent):
+    if issubclass(event_class, MemberRoleEndingTimeConfirmedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            membership_id=membership_id,
+            observation=replace(observed, source=Source.RECONCILIATION),
+            fact_id=uuid4(),
+            departure_fact_id=uuid4(),
+            revision=2,
+            occurred_at=observed.observed_at,
+        )
+
+    if issubclass(
+        event_class,
+        (MemberFactTimeConfirmedDomainEvent, MemberFactCorrectedDomainEvent),
+    ):
         return event_class(
             aggregate_id=aggregate_id,
             membership_id=membership_id,
@@ -143,6 +160,15 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
             fact_id=membership_id,
             revision=2,
             occurred_at=observed.observed_at,
+        )
+
+    if issubclass(event_class, MemberFactRevisionDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            membership_id=membership_id,
+            observation=observed,
+            fact_id=membership_id,
+            revision=2,
         )
 
     if issubclass(event_class, GuildMemberDomainEvent):

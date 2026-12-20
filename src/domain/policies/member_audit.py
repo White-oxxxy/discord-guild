@@ -11,6 +11,9 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleRemovedDomainEvent,
+    MemberRoleRetractedDomainEvent,
+    MembershipCorrectedDomainEvent,
+    MembershipRetractedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.values.member.base import MemberAuditEntry, MemberKey
@@ -37,10 +40,22 @@ class MemberAuditPolicy:
         self._exits: dict[UUID, GuildMemberLeftDomainEvent] = {}
         self._changes: dict[ChangeKey, Match] = {}
         self._confirmed: dict[UUID, datetime] = {}
+        self._retracted: set[UUID] = set()
         groups: dict[tuple[UUID, UUID], list[RoleChange]] = defaultdict(list)
 
         for event in history:
-            if isinstance(event, MemberFactTimeConfirmedDomainEvent):
+            if isinstance(
+                event, (MembershipRetractedDomainEvent, MemberRoleRetractedDomainEvent)
+            ):
+                if event.observation.key == key:
+                    self._retracted.add(event.fact_id)
+
+                continue
+
+            if isinstance(
+                event,
+                (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
+            ):
                 if event.observation.key == key:
                     self._confirmed[event.fact_id] = event.occurred_at
 
@@ -65,6 +80,9 @@ class MemberAuditPolicy:
                     ].append(event)
 
         for (period, _), changes in groups.items():
+            if any(change.id in self._retracted for change in changes):
+                continue
+
             added = frozenset(
                 change.role_id.value
                 for change in changes
@@ -108,7 +126,7 @@ class MemberAuditPolicy:
             None,
         )
 
-        if period is None:
+        if period is None or period in self._retracted:
             return ()
 
         departure = self._exits.get(period)

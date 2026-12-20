@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -16,19 +15,23 @@ from src.domain.event.member import (
     EmptyRolesDiscoveredDomainEvent,
     GuildMemberDiscoveredDomainEvent,
     GuildMemberDomainEvent,
-    GuildMemberFactDomainEvent,
     GuildMemberJoinedDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberProfileChangedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberJoinRecoveredDomainEvent,
     MemberRoleAssignedDomainEvent,
+    MemberRoleCorrectedDomainEvent,
     MemberRoleDeletedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleRemovedDomainEvent,
+    MemberRoleRetractedDomainEvent,
+    MembershipRetractedDomainEvent,
 )
+from src.domain.validators.member_revision import MemberRevisionValidator
 from src.domain.values.member.base import MemberObservation, Source
 from src.domain.values.profile.base import MemberProfile
 from src.domain.values.role import RoleDiscordIdValue
@@ -63,6 +66,36 @@ class MemberHistoryValidator:
         event: GuildMemberDomainEvent,
     ) -> None:
         last = member.last_observation
+
+        if isinstance(event, MemberFactRevisionDomainEvent) and not isinstance(
+            event, MemberFactTimeConfirmedDomainEvent
+        ):
+            if (
+                last is None
+                or event.observation.key != member.key
+                or event.revision < 2
+                or (
+                    event.fact_id == member.membership_id
+                    and event.membership_id != member.membership_id
+                )
+                or (
+                    isinstance(event, MembershipRetractedDomainEvent)
+                    and event.membership_id == member.membership_id
+                )
+                or (
+                    isinstance(
+                        event,
+                        (
+                            MemberRoleCorrectedDomainEvent,
+                            MemberRoleRetractedDomainEvent,
+                        ),
+                    )
+                    and event.fact_id == event.membership_id
+                )
+            ):
+                raise InvalidFactRevisionException()
+
+            return
 
         if (
             isinstance(event, MemberFactTimeConfirmedDomainEvent)
@@ -206,56 +239,26 @@ class MemberHistoryValidator:
                 raise InvalidMemberEventException()
 
     @staticmethod
-    def validate_references(events: Sequence[DomainEvent]) -> None:
-        targets = {
-            e.fact_id
-            for e in events
-            if isinstance(e, MemberFactTimeConfirmedDomainEvent)
-        }
+    def validate_references(
+        events: Sequence[DomainEvent],
+        *,
+        stored_version: int = 0,
+    ) -> None:
+        targets: set[UUID] = set()
 
-        if not targets:
+        for event in events:
+            if not isinstance(event, MemberFactRevisionDomainEvent):
+                continue
+
+            if (
+                isinstance(event, MemberFactTimeConfirmedDomainEvent)
+                and event.fact_id == event.membership_id
+            ):
+                targets.add(event.fact_id)
+                continue
+
+            MemberRevisionValidator(events, stored_version=stored_version)
             return
 
-        revisions: dict[UUID, tuple[UUID, int, datetime | None, UUID]] = {}
-        discoveries: set[UUID] = set()
-
-        for event in sorted(events, key=lambda event: event.aggregate_version):
-            if isinstance(event, GuildMemberFactDomainEvent) and event.id in targets:
-                if isinstance(event, MemberRoleDiscoveredDomainEvent):
-                    raise InvalidFactRevisionException()
-
-                if isinstance(event, GuildMemberDiscoveredDomainEvent):
-                    discoveries.add(event.id)
-
-                revisions[event.id] = (
-                    event.membership_id,
-                    1,
-                    event.occurred_at,
-                    event.observation.observation_id,
-                )
-            elif isinstance(event, MemberFactTimeConfirmedDomainEvent):
-                if isinstance(event, MemberJoinRecoveredDomainEvent) and (
-                    event.fact_id not in discoveries
-                ):
-                    raise InvalidFactRevisionException()
-
-                previous = revisions.get(event.fact_id)
-                if previous is None:
-                    raise InvalidFactRevisionException()
-
-                period, revision, occurred_at, evidence = previous
-
-                if (
-                    period != event.membership_id
-                    or revision + 1 != event.revision
-                    or occurred_at == event.occurred_at
-                    or evidence == event.observation.observation_id
-                ):
-                    raise InvalidFactRevisionException()
-
-                revisions[event.fact_id] = (
-                    period,
-                    event.revision,
-                    event.occurred_at,
-                    event.observation.observation_id,
-                )
+        if targets:
+            MemberRevisionValidator(events, targets=targets)

@@ -14,10 +14,15 @@ from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
     GuildMemberProfileChangedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
+    MemberRoleCorrectedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleDomainEvent,
+    MemberRoleRetractedDomainEvent,
+    MembershipCorrectedDomainEvent,
+    MembershipRetractedDomainEvent,
 )
 from src.domain.policies.member import MemberObservationPolicy
 from src.domain.policies.profile import ProfileUpdatePolicy
@@ -59,7 +64,14 @@ class GuildMemberAggregate(HistoryAggregate):
     ) -> None:
         if not MemberObservationPolicy.accepts(self, event):
             self._check_stream(event)
-            MemberHistoryValidator.validate_observation(self, event.observation)
+
+            if isinstance(event, MemberFactRevisionDomainEvent) and not isinstance(
+                event, MemberFactTimeConfirmedDomainEvent
+            ):
+                MemberHistoryValidator.validate_event(self, event)
+            else:
+                MemberHistoryValidator.validate_observation(self, event.observation)
+
             return
 
         self._apply(event)
@@ -122,11 +134,23 @@ class GuildMemberAggregate(HistoryAggregate):
                 else:
                     self.roles = MemberRoles(ids=current - {event.role_id})
 
-            case MemberFactTimeConfirmedDomainEvent():
+            case MembershipRetractedDomainEvent():
+                self._unconfirmed_periods.pop(event.fact_id, None)
+                return
+
+            case MemberRoleCorrectedDomainEvent() | MemberRoleRetractedDomainEvent():
+                return
+
+            case (
+                MemberFactTimeConfirmedDomainEvent() | MembershipCorrectedDomainEvent()
+            ):
                 if event.fact_id == self.membership_id:
                     self.joined_at = event.occurred_at
                 else:
                     self._unconfirmed_periods.pop(event.fact_id, None)
+
+                if isinstance(event, MembershipCorrectedDomainEvent):
+                    return
 
             case _:
                 raise InvalidMemberEventException()

@@ -10,12 +10,15 @@ from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDeletedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleDomainEvent,
+    MemberRoleEndedWithMembershipDomainEvent,
 )
+from src.domain.policies.member_revision import MemberRevisionPolicy
 from src.domain.values.member.base import MemberObservation, MemberRoles
 from src.domain.values.role import RoleDiscordIdValue
 
@@ -43,6 +46,9 @@ class MemberObservationPolicy:
                 event.fact_id != member.membership_id
                 or event.occurred_at != member.joined_at
             )
+
+        if isinstance(event, MemberFactRevisionDomainEvent):
+            return event.aggregate_version.value == 0
 
         if member.membership_id != event.membership_id:
             raise MembershipConflictException()
@@ -85,12 +91,20 @@ class MemberObservationPolicy:
             origin.aggregate_id != member.id
             or origin.observation.key != member.key
             or origin.id != fact.id.value
-            or isinstance(origin, MemberRoleDiscoveredDomainEvent)
+            or isinstance(
+                origin,
+                (
+                    MemberRoleDiscoveredDomainEvent,
+                    MemberRoleEndedWithMembershipDomainEvent,
+                ),
+            )
             or observation.observation_id == origin.observation.observation_id
             or (earliest is not None and occurred_at < earliest)
             or (latest is not None and occurred_at > latest)
         ):
             raise InvalidFactRevisionException()
+
+        MemberRevisionPolicy.validate_bounds(origin, occurred_at)
 
         return occurred_at != fact.occurred_at
 

@@ -3,6 +3,7 @@ from uuid import uuid4
 
 import pytest
 
+from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberJoinedDomainEvent,
     GuildMemberLeftDomainEvent,
@@ -15,6 +16,7 @@ from src.domain.event.member import (
     MemberRoleRemovedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.policies.member_audit import MemberAuditPolicy
 from src.domain.values.entity import EntityIdValue
 from src.domain.values.member.base import MemberKey
@@ -111,3 +113,44 @@ def test_kick_requires_a_known_period_and_a_recorded_departure(
     policy = MemberAuditPolicy(member_key, [opening, departure, confirmed])
 
     assert policy.match([kick]) == {kick.id: (departure,)}
+
+
+def test_retracted_period_cannot_redirect_a_kick_to_an_older_period(
+    member_key: MemberKey,
+) -> None:
+    audit = make_event(GuildMemberAuditObservedDomainEvent)
+    assert isinstance(audit, GuildMemberAuditObservedDomainEvent)
+    kick = replace(
+        audit,
+        entry=replace(
+            audit.entry,
+            action="kick",
+            added_role_ids=(),
+            audit_created_at=observation(member_key, 4).observed_at,
+        ),
+    )
+    aggregate_id = EntityIdValue(uuid4())
+    history: list[DomainEvent] = []
+
+    for position in (1, 3):
+        opening = GuildMemberJoinedDomainEvent(
+            aggregate_id=aggregate_id, observation=observation(member_key, position)
+        )
+        departure = GuildMemberLeftDomainEvent(
+            aggregate_id=aggregate_id,
+            observation=observation(member_key, position + 1),
+            membership_id=opening.id,
+        )
+        history.extend((opening, departure))
+
+    assert MemberAuditPolicy(member_key, history).match([kick]) == {
+        kick.id: (history[-1],)
+    }
+
+    history.extend(
+        MemberRevisionFactory.retraction(
+            history, history[2].id, observation(member_key, 5)
+        )
+    )
+
+    assert MemberAuditPolicy(member_key, history).match([kick]) == {}

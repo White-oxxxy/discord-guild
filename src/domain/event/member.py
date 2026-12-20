@@ -141,11 +141,18 @@ class MemberRoleEndedWithMembershipDomainEvent(MemberRoleDomainEvent):
     kw_only=True,
     slots=True,
 )
-class MemberFactTimeConfirmedDomainEvent(GuildMemberDomainEvent):
-    event_name = "guild.member.fact_time_confirmed"
-
+class MemberFactRevisionDomainEvent(GuildMemberDomainEvent):
     fact_id: UUID
     revision: int
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberFactTimeConfirmedDomainEvent(MemberFactRevisionDomainEvent):
+    event_name = "guild.member.fact_time_confirmed"
+
     occurred_at: datetime
 
 
@@ -155,3 +162,53 @@ class MemberFactTimeConfirmedDomainEvent(GuildMemberDomainEvent):
 )
 class MemberJoinRecoveredDomainEvent(MemberFactTimeConfirmedDomainEvent):
     event_name = "guild.member.join_recovered"
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberFactCorrectedDomainEvent(MemberFactRevisionDomainEvent):
+    occurred_at: datetime
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MembershipCorrectedDomainEvent(MemberFactCorrectedDomainEvent):
+    event_name = "guild.member.membership_corrected"
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberRoleCorrectedDomainEvent(MemberFactCorrectedDomainEvent):
+    event_name = "guild.member.role_corrected"
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberRoleEndingTimeConfirmedDomainEvent(MemberRoleCorrectedDomainEvent):
+    event_name = "guild.member.role_ending_time_confirmed"
+
+    departure_fact_id: UUID
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MembershipRetractedDomainEvent(MemberFactRevisionDomainEvent):
+    event_name = "guild.member.membership_retracted"
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberRoleRetractedDomainEvent(MemberFactRevisionDomainEvent):
+    event_name = "guild.member.role_retracted"
