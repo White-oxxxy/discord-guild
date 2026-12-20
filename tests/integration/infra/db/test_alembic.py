@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.domain.event.member import (
+    GuildMemberJoinedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDeletedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
@@ -37,12 +38,12 @@ from src.infra.db.models.directory import (
     DirectoryProgressModel,
 )
 from src.infra.db.models.event_store import DomainEventModel
-from src.infra.db.models.history import HistoryPositionModel, MemberHistoryModel
 from src.infra.db.models.inbox import InboxMessageModel
 from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 from src.infra.db.models.member_role import ActiveMemberRoleModel
-from tests.factories.event_store import make_event_model, make_stream
+from tests.factories.event_store import make_stream
 from tests.factories.events import make_event
+from tests.factories.legacy_history import HistoryPositionModel, MemberHistoryModel
 from tests.factories.member_history import make_history_row
 from tests.factories.observations import role_update
 
@@ -67,7 +68,7 @@ async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
         tables = await connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema = 'public' "
-            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles', 'member_audit_evidence', 'directory_progress', 'directory_observations', 'history_positions', 'member_history')"
+            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles', 'member_audit_evidence', 'directory_progress', 'directory_observations', 'history_positions', 'member_history', 'event_sequences', 'event_sequence_entries')"
         )
 
         assert tables.all() == []
@@ -78,13 +79,16 @@ async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
 
 async def test_queue_migration_preserves_event_store(
     migration_engine: AsyncEngine,
+    event_models: DomainEventModelMapper,
 ) -> None:
     config = Config("alembic.ini")
     await asyncio.to_thread(command.upgrade, config, "0001")
 
     stream = make_stream()
     stream.current_version = 1
-    event = make_event_model(stream.aggregate_id)
+    event = event_models.to_orm(make_event(GuildMemberJoinedDomainEvent))
+    event.aggregate_id = stream.aggregate_id
+    event.aggregate_version = 1
     event_id = event.event_id
 
     async with AsyncSession(migration_engine) as session, session.begin():

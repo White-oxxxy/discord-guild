@@ -1,5 +1,6 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
@@ -9,6 +10,8 @@ from src.domain.validators.stream_key import validate_stream_key
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.base import CompositeValueObject
 from src.domain.values.entity import EntityIdValue
+
+MEMBER_HISTORY = "member-history"
 
 
 class DomainEventTypeMap:
@@ -73,6 +76,30 @@ class StreamKey(CompositeValueObject):
         validate_stream_key(self)
 
 
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class StreamAppend:
+    events: list[DomainEvent]
+    expected_version: AggregateVersion
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class SequenceEntry:
+    id: UUID
+    sequence_name: str
+    sequence_key: str
+    position: int
+    recorded_at: datetime
+    event: DomainEvent
+
+
 class EventStore(ABC):
     @abstractmethod
     async def find_stream(self, key: StreamKey) -> EntityIdValue | None:
@@ -97,7 +124,16 @@ class EventStore(ABC):
         *,
         expected_version: AggregateVersion,
         observation_id: UUID | None = None,
-    ) -> None:
+    ) -> list[SequenceEntry]:
+        raise NotImplementedError()
+
+    @abstractmethod
+    async def save_batch(
+        self,
+        streams: list[StreamAppend],
+        *,
+        observation_id: UUID | None = None,
+    ) -> list[SequenceEntry]:
         raise NotImplementedError()
 
     @abstractmethod
@@ -107,6 +143,13 @@ class EventStore(ABC):
         *,
         through_version: AggregateVersion | None = None,
     ) -> list[DomainEvent]:
+        raise NotImplementedError()
+
+    @abstractmethod
+    async def load_many(
+        self,
+        aggregate_ids: list[EntityIdValue],
+    ) -> dict[EntityIdValue, list[DomainEvent]]:
         raise NotImplementedError()
 
     @abstractmethod

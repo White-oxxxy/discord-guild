@@ -1,3 +1,4 @@
+from decimal import Decimal
 from typing import Any
 from uuid import UUID
 
@@ -5,6 +6,7 @@ from sqlalchemy import (
     CheckConstraint,
     ForeignKey,
     Index,
+    Numeric,
     UniqueConstraint,
     func,
 )
@@ -53,4 +55,33 @@ class DomainEventModel(BaseModel):
         CheckConstraint("aggregate_version >= 0"),
         CheckConstraint("schema_version > 0"),
         Index("ix_domain_events_observation", "observation_id", "aggregate_id"),
+    )
+
+
+class EventSequenceModel(BaseModel):
+    __tablename__ = "event_sequences"
+
+    sequence_name: Mapped[str] = mapped_column(primary_key=True)
+    sequence_key: Mapped[str] = mapped_column(primary_key=True)
+    last_position: Mapped[Decimal] = mapped_column(Numeric(20, 0))
+
+    __table_args__ = (
+        CheckConstraint("last_position BETWEEN 1 AND 18446744073709551615"),
+    )
+
+
+class EventSequenceEntryModel(BaseModel):
+    __tablename__ = "event_sequence_entries"
+
+    id: Mapped[UUID] = mapped_column(primary_key=True)
+    domain_event_id: Mapped[UUID] = mapped_column(ForeignKey("domain_events.event_id"))
+    sequence_name: Mapped[str]
+    sequence_key: Mapped[str]
+    position: Mapped[Decimal] = mapped_column(Numeric(20, 0))
+    recorded_at: Mapped[Timestamp]
+
+    __table_args__ = (
+        UniqueConstraint("sequence_name", "sequence_key", "position"),
+        UniqueConstraint("sequence_name", "sequence_key", "domain_event_id"),
+        CheckConstraint("position BETWEEN 1 AND 18446744073709551615"),
     )

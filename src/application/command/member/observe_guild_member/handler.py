@@ -2,6 +2,7 @@ import logging
 from dataclasses import dataclass
 from typing import override
 
+from src.application.command.member.history.factory import MemberHistoryFactoryV1
 from src.application.command.member.late import validate_late_member
 from src.application.command.member.observe_guild_member.command import (
     ObserveGuildMemberCommand,
@@ -30,10 +31,11 @@ from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
+    MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
 )
-from src.domain.event_store.base import AggregateType, StreamKey
+from src.domain.event_store.base import MEMBER_HISTORY, AggregateType, StreamKey
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.profile import DiscordProfileEventFactory
 from src.domain.values.entity import EntityIdValue
@@ -59,7 +61,16 @@ def _opening_fact(
     if member.membership_id is None or member.joined_at is not None:
         return None
 
+    latest = None
+
     for event in reversed(history):
+        if (
+            isinstance(event, MemberFactTimeConfirmedDomainEvent)
+            and event.fact_id == member.membership_id
+            and latest is None
+        ):
+            latest = event
+
         if (
             isinstance(event, GuildMemberOpeningDomainEvent)
             and event.id == member.membership_id
@@ -67,8 +78,10 @@ def _opening_fact(
             return MemberFact(
                 id=EntityIdValue(event.id),
                 origin=event,
-                revision=1,
-                occurred_at=event.occurred_at,
+                revision=latest.revision if latest is not None else 1,
+                occurred_at=latest.occurred_at
+                if latest is not None
+                else event.occurred_at,
             )
 
     raise InvalidFactRevisionException()
@@ -153,14 +166,13 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             ):
                 raise ObservationIdentityConflictException()
 
-            await self._save(command.observation_id, member)
-
             profile_changed = await self._observe_profile(command, observation)
+            saved, entries = await self._save(command.observation_id, member)
 
-            if changes and isinstance(changes[-1], GuildMemberLeftDomainEvent):
-                await self._event_bus.publish(changes[-1])
+            if saved and isinstance(saved[-1], GuildMemberLeftDomainEvent):
+                await self._event_bus.publish(saved[-1])
 
-            elif changes or command.action == "snapshot":
+            elif saved or command.action == "snapshot":
                 snapshot = SnapshotFactory.from_member(
                     member,
                     valid_from=command.observed_at,
@@ -170,6 +182,11 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
 
             else:
                 context.unchanged = not profile_changed
+
+            for entry in entries:
+                if entry.sequence_name == MEMBER_HISTORY:
+                    revision = MemberHistoryFactoryV1.from_entry(entry, history)
+                    await self._event_bus.publish(revision)
 
     @staticmethod
     def _member_events(

@@ -1,6 +1,7 @@
 from dataclasses import dataclass
+from itertools import batched
 
-from sqlalchemy import delete
+from sqlalchemy import delete, tuple_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,44 +23,43 @@ class ActiveMemberRoleProjection:
 
     async def apply(self, events: list[DomainEvent]) -> None:
         latest = {
-            event.role_id: event
+            (
+                event.observation.key.guild_id.value,
+                event.role_id.value,
+                event.aggregate_id.value,
+            ): event
             for event in events
             if isinstance(event, MemberRoleDomainEvent)
         }
+        added = []
+        removed = []
 
-        if not latest:
-            return
+        for key, event in latest.items():
+            guild_id, role_id, aggregate_id = key
 
-        first = next(iter(latest.values()))
-        guild_id = first.observation.key.guild_id.value
-        aggregate_id = first.aggregate_id.value
-        added = [
-            role.value
-            for role, event in latest.items()
             if isinstance(
                 event, (MemberRoleDiscoveredDomainEvent, MemberRoleAssignedDomainEvent)
-            )
-        ]
-        removed = {role.value for role in latest}.difference(added)
-
-        if removed:
-            await self._session.execute(
-                delete(ActiveMemberRoleModel).where(
-                    ActiveMemberRoleModel.guild_id == guild_id,
-                    ActiveMemberRoleModel.role_id.in_(removed),
-                    ActiveMemberRoleModel.aggregate_id == aggregate_id,
-                )
-            )
-
-        if added:
-            await self._session.execute(
-                insert(ActiveMemberRoleModel).on_conflict_do_nothing(),
-                [
+            ):
+                added.append(
                     {
                         "guild_id": guild_id,
                         "role_id": role_id,
                         "aggregate_id": aggregate_id,
                     }
-                    for role_id in added
-                ],
+                )
+            else:
+                removed.append(key)
+
+        role = ActiveMemberRoleModel
+
+        for batch in batched(removed, 500):
+            await self._session.execute(
+                delete(role)
+                .where(
+                    tuple_(role.guild_id, role.role_id, role.aggregate_id).in_(batch)
+                )
+                .execution_options(synchronize_session=False)
             )
+
+        if added:
+            await self._session.execute(insert(role).on_conflict_do_nothing(), added)

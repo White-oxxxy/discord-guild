@@ -2,9 +2,12 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import ARRAY, CheckConstraint, Numeric, UniqueConstraint, Uuid
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
-from src.infra.db.models.base import BaseModel, Int64, Timestamp
+from src.infra.db.models.base import Int64, Timestamp
+
+
+class BaseModel(DeclarativeBase): ...
 
 
 class HistoryPositionModel(BaseModel):

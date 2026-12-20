@@ -30,3 +30,25 @@ class EventStoreIntegrityException(EventStoreImplException):
     @property
     def message(self) -> str:
         return "Cannot append events due to a database integrity constraint"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidSequenceCountException(EventStoreImplException):
+    @property
+    def message(self) -> str:
+        return "Sequence count must be a positive integer"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidSequencePageLimitException(EventStoreImplException):
+    @property
+    def message(self) -> str:
+        return "Sequence page limit must be a positive integer"

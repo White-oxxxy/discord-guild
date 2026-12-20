@@ -8,8 +8,8 @@ from dishka import AsyncContainer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.application.ports.history_position_allocator import HistoryPositionAllocator
-from src.infra.adapters.history.exception import InvalidHistoryPositionCountException
+from src.infra.adapters.event_store.exception import InvalidSequenceCountException
+from src.infra.adapters.event_store.sequences import EventSequences
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
 
 
@@ -25,66 +25,70 @@ async def session(migration_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
 async def allocator(
     container: AsyncContainer,
     session: AsyncSession,
-) -> AsyncIterator[HistoryPositionAllocator]:
+) -> AsyncIterator[EventSequences]:
     async with container(context={AsyncSession: session}) as request:
-        yield await request.get(HistoryPositionAllocator)
+        yield await request.get(EventSequences)
 
 
 async def test_allocate_batches_per_guild(
-    allocator: HistoryPositionAllocator,
+    allocator: EventSequences,
     session: AsyncSession,
 ) -> None:
     async with session.begin():
-        assert await allocator.allocate("11", 3) == range(1, 4)
-        assert await allocator.allocate("22", 1) == range(1, 2)
-        assert await allocator.allocate("11", 2) == range(4, 6)
+        assert await allocator.allocate("member-history", "11", 3) == range(1, 4)
+        assert await allocator.allocate("member-history", "22", 1) == range(1, 2)
+        assert await allocator.allocate("member-history", "11", 2) == range(4, 6)
 
     async with session.begin():
-        assert await allocator.allocate("11", 1) == range(6, 7)
-        assert await allocator.allocate("22", 2) == range(2, 4)
+        assert await allocator.allocate("member-history", "11", 1) == range(6, 7)
+        assert await allocator.allocate("member-history", "22", 2) == range(2, 4)
 
 
 async def test_rollback_restores_first_and_existing_positions(
-    allocator: HistoryPositionAllocator,
+    allocator: EventSequences,
     session: AsyncSession,
 ) -> None:
-    assert await allocator.allocate("11", 2) == range(1, 3)
+    assert await allocator.allocate("member-history", "11", 2) == range(1, 3)
     await session.commit()
 
-    assert await allocator.allocate("11", 3) == range(3, 6)
-    assert await allocator.allocate("22", 2) == range(1, 3)
+    assert await allocator.allocate("member-history", "11", 3) == range(3, 6)
+    assert await allocator.allocate("member-history", "22", 2) == range(1, 3)
     await session.rollback()
 
-    assert await allocator.allocate("11", 1) == range(3, 4)
-    assert await allocator.allocate("22", 1) == range(1, 2)
+    assert await allocator.allocate("member-history", "11", 1) == range(3, 4)
+    assert await allocator.allocate("member-history", "22", 1) == range(1, 2)
 
 
 async def test_invalid_batch_keeps_counter_unchanged(
-    allocator: HistoryPositionAllocator,
+    allocator: EventSequences,
 ) -> None:
-    assert await allocator.allocate("11", 1) == range(1, 2)
+    assert await allocator.allocate("member-history", "11", 1) == range(1, 2)
 
     for count in (0, -1, True):
-        with pytest.raises(InvalidHistoryPositionCountException):
-            await allocator.allocate("11", count)
+        with pytest.raises(InvalidSequenceCountException):
+            await allocator.allocate("member-history", "11", count)
 
-    assert await allocator.allocate("11", 1) == range(2, 3)
+    assert await allocator.allocate("member-history", "11", 1) == range(2, 3)
 
 
 async def test_history_position_uint64_limit(
-    allocator: HistoryPositionAllocator,
+    allocator: EventSequences,
     session: AsyncSession,
 ) -> None:
     maximum = 2**64 - 1
 
     async with session.begin():
-        assert await allocator.allocate("11", maximum - 1) == range(1, maximum)
+        assert await allocator.allocate("member-history", "11", maximum - 1) == range(
+            1, maximum
+        )
 
     with pytest.raises(IntegrityError):
         async with session.begin():
-            await allocator.allocate("11", 2)
+            await allocator.allocate("member-history", "11", 2)
 
-    assert await allocator.allocate("11", 1) == range(maximum, maximum + 1)
+    assert await allocator.allocate("member-history", "11", 1) == range(
+        maximum, maximum + 1
+    )
 
 
 async def test_concurrent_batches_are_contiguous(
@@ -98,13 +102,13 @@ async def test_concurrent_batches_are_contiguous(
             AsyncSession(session.bind) as writer,
             container(context={AsyncSession: writer}) as request,
         ):
-            allocator = await request.get(HistoryPositionAllocator)
+            allocator = await request.get(EventSequences)
 
             retry = await request.get(TransactionRetry)
 
             async def write() -> range:
                 async with writer.begin():
-                    return await allocator.allocate("11", count)
+                    return await allocator.allocate("member-history", "11", count)
 
             await barrier.wait()
 

@@ -401,7 +401,7 @@ async def test_late_member_snapshot_checks_both_profiles_and_roles_at_the_gap(
         assert await store.load(profile) == profile_history
         assert (
             await session.scalar(select(func.count()).select_from(OutboxMessageModel))
-            == 4
+            == 9
         )
 
 

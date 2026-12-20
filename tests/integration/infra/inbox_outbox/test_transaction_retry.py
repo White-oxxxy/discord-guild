@@ -7,7 +7,7 @@ from sqlalchemy import select, text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from src.application.ports.history_position_allocator import HistoryPositionAllocator
+from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -29,10 +29,10 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
 ) -> None:
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
-    positions = await queue_request.get(HistoryPositionAllocator)
+    journal = await queue_request.get(MemberHistoryReader)
     handler = await queue_request.get(DirectoryObservationHandler)
     handle = handler.handle
-    attempts: list[range] = []
+    attempts: list[int] = []
 
     async with session.begin():
         await inbox.add(member_observed, subscription=InboxSubscription.COMMAND)
@@ -44,7 +44,7 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
         assert await session.scalar(select(OutboxMessageModel.id)) is None
 
         await handle(event)
-        attempts.append(await positions.allocate(member_observed.guild_id, 2))
+        attempts.append(await journal.latest_position(member_observed.guild_id))
 
         if len(attempts) == 1:
             await session.execute(
@@ -54,7 +54,7 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
     monkeypatch.setattr(DirectoryObservationHandler, "handle", observe)
     processor = await queue_request.get(InboxProcessor)
     assert await processor.process_next() == MessageStatus.PROCESSED
-    assert attempts == [range(1, 3), range(1, 3)]
+    assert attempts == [3, 3]
     assert await processor.process_next() is None
 
     async with session.begin():
@@ -62,8 +62,13 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
             await session.scalar(select(InboxMessageModel.status))
             == MessageStatus.PROCESSED
         )
-        assert len((await session.scalars(select(OutboxMessageModel.id))).all()) == 2
-        assert await positions.allocate(member_observed.guild_id, 1) == range(3, 4)
+        ids = set(await session.scalars(select(OutboxMessageModel.event_id)))
+        assert len(ids) == 5
+        revisions = await journal.read_page(
+            member_observed.guild_id, after=0, through=3, limit=3
+        )
+        assert [row.stream_position for row in revisions] == [1, 2, 3]
+        assert {row.event_id for row in revisions} <= ids
 
 
 async def test_exhausted_retries_leave_message_pending(
@@ -105,5 +110,7 @@ async def test_exhausted_retries_leave_message_pending(
             == MessageStatus.PENDING
         )
         assert await session.scalar(select(OutboxMessageModel.id)) is None
+        journal = await queue_request.get(MemberHistoryReader)
+        assert await journal.latest_position(member_observed.guild_id) == 0
 
     assert await processor.process_next() == MessageStatus.PROCESSED

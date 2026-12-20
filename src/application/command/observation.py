@@ -8,7 +8,7 @@ from src.application.command.base import BaseCommand, BaseCommandHandler
 from src.application.handler_log import HandlerLogContext
 from src.domain.aggregates.history.base import HistoryAggregate
 from src.domain.event.base import DomainEvent
-from src.domain.event_store.base import EventStore, StreamKey
+from src.domain.event_store.base import EventStore, SequenceEntry, StreamKey
 
 
 @dataclass(
@@ -81,12 +81,16 @@ class ObservationHandler[T: HistoryCommand](BaseCommandHandler[T]):
         self,
         observation_id: UUID,
         aggregate: HistoryAggregate,
-    ) -> None:
+    ) -> tuple[list[DomainEvent], list[SequenceEntry]]:
         events = aggregate.pull_events()
 
-        if events:
-            await self._event_store.save(
-                events,
-                expected_version=aggregate.loaded_version,
-                observation_id=observation_id,
-            )
+        if not events:
+            return [], []
+
+        entries = await self._event_store.save(
+            events,
+            expected_version=aggregate.loaded_version,
+            observation_id=observation_id,
+        )
+
+        return events, entries

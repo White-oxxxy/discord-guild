@@ -7,15 +7,18 @@ from dishka import AsyncContainer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.profile.base import DiscordProfileAggregate
 from src.domain.event.member import (
+    GuildMemberDiscoveredDomainEvent,
     GuildMemberLeftDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
 )
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
+from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
@@ -34,6 +37,10 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.adapters.message_broker.integration_events.discord_profile import (
     DiscordProfileSnapshotIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.guild_history import (
+    GuildMemberRoleRecordedIntegrationEvent,
+    GuildMembershipRecordedIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
     GuildMembershipEndedIntegrationEvent,
@@ -42,7 +49,12 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
 from src.infra.db.models.inbox import InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
+from tests.factories.history import observation
 from tests.factories.observations import member_update
+
+type HistoryEvent = (
+    GuildMembershipRecordedIntegrationEvent | GuildMemberRoleRecordedIntegrationEvent
+)
 
 COMMAND = InboxSubscription.COMMAND
 MEMBER = StreamKey(
@@ -68,14 +80,27 @@ async def _deliver(
     assert await processor.process_next() == expected
 
 
-async def _published(outbox: Outbox) -> list[BaseIntegrationEvent]:
+async def _published(
+    outbox: Outbox,
+) -> tuple[list[BaseIntegrationEvent], list[HistoryEvent]]:
+    revisions: list[HistoryEvent] = []
     events: list[BaseIntegrationEvent] = []
 
     while (event := await outbox.get_next_pending()) is not None:
-        events.append(event)
+        if isinstance(
+            event,
+            (
+                GuildMembershipRecordedIntegrationEvent,
+                GuildMemberRoleRecordedIntegrationEvent,
+            ),
+        ):
+            revisions.append(event)
+        else:
+            events.append(event)
+
         await outbox.mark_as_published(event.event_id)
 
-    return events
+    return events, revisions
 
 
 async def test_partial_profiles_and_redelivery(
@@ -120,9 +145,35 @@ async def test_partial_profiles_and_redelivery(
             username="alice", global_name=None, is_bot=False, banner_hash="global"
         )
 
-        first_profile, first_member, latest_profile, latest_member = await _published(
-            outbox
-        )
+        events, revisions = await _published(outbox)
+        first_profile, first_member, latest_profile, latest_member = events
+
+        assert [event.stream_position for event in revisions] == list(range(1, 7))
+        opened, initial_a, initial_b, confirmed, removed_a, removed_b = revisions
+        assert isinstance(opened, GuildMembershipRecordedIntegrationEvent)
+        assert isinstance(confirmed, GuildMembershipRecordedIntegrationEvent)
+        assert confirmed.fact_id == opened.fact_id == history[0].id
+        assert confirmed.event_id != opened.event_id
+        assert confirmed.revision == 2
+        assert confirmed.occurred_at == update.joined_at
+        assert confirmed.observation_id == member_observed.observation_id
+        assert confirmed.supporting_observation_ids == (update.observation_id,)
+
+        for initial, removed in ((initial_a, removed_a), (initial_b, removed_b)):
+            assert isinstance(initial, GuildMemberRoleRecordedIntegrationEvent)
+            assert isinstance(removed, GuildMemberRoleRecordedIntegrationEvent)
+            assert initial.role_id == removed.role_id
+            assert initial.action == "initial"
+            assert removed.action == "removed"
+
+        journal = await queue_request.get(MemberHistoryReader)
+        stored = await journal.read_page("11", after=0, through=6, limit=6)
+
+        for row, event in zip(stored, revisions, strict=True):
+            assert row.event_id == event.event_id
+            assert row.recorded_at == event.accurate_at
+            assert row.aggregate_version == event.aggregate_version
+            assert row.fact_id == event.fact_id
 
         assert isinstance(first_profile, DiscordProfileSnapshotIntegrationEvent)
         assert isinstance(latest_profile, DiscordProfileSnapshotIntegrationEvent)
@@ -188,7 +239,20 @@ async def test_exit_and_reentry(
         assert member.membership_id == history[7].id
         assert member.profile is None and member.roles is None
 
-        _, opened, closed, returned = await _published(outbox)
+        events, revisions = await _published(outbox)
+        _, opened, closed, returned = events
+        assert [event.action for event in revisions] == [
+            "joined",
+            "initial",
+            "initial",
+            "membership_ended",
+            "membership_ended",
+            "left",
+            "joined",
+        ]
+        assert revisions[5].fact_id == closed.event_id == history[6].id
+        assert revisions[5].event_id != closed.event_id
+        assert revisions[6].membership_id == history[7].id
         assert isinstance(opened, GuildMemberSnapshotIntegrationEvent)
         assert isinstance(closed, GuildMembershipEndedIntegrationEvent)
         assert isinstance(returned, GuildMemberSnapshotIntegrationEvent)
@@ -225,9 +289,15 @@ async def test_global_profile_across_guilds(
         assert profile_id is not None
         assert len(await store.load(profile_id)) == 2
 
-        first_profile, first_member, latest_profile, other_member = await _published(
-            outbox
-        )
+        events, revisions = await _published(outbox)
+        first_profile, first_member, latest_profile, other_member = events
+
+        assert [(event.guild_id, event.stream_position) for event in revisions] == [
+            ("11", 1),
+            ("11", 2),
+            ("11", 3),
+            ("99", 1),
+        ]
 
         assert isinstance(first_profile, DiscordProfileSnapshotIntegrationEvent)
         assert isinstance(latest_profile, DiscordProfileSnapshotIntegrationEvent)
@@ -262,7 +332,9 @@ async def test_unchanged_member_in_sync(
     await _deliver(queue_request, snapshot)
 
     async with manager.transaction():
-        _, first, repeated = await _published(outbox)
+        events, revisions = await _published(outbox)
+        _, first, repeated = events
+        assert len(revisions) == 3
         assert isinstance(first, GuildMemberSnapshotIntegrationEvent)
         assert isinstance(repeated, GuildMemberSnapshotIntegrationEvent)
         assert first.aggregate_version == repeated.aggregate_version
@@ -307,4 +379,50 @@ async def test_rollback_both_streams_and_snapshots(
     async with manager.transaction():
         assert await store.find_stream(MEMBER) is not None
         assert await store.find_stream(PROFILE) is not None
-        assert len(await _published(await queue_request.get(Outbox))) == 2
+        events, revisions = await _published(await queue_request.get(Outbox))
+        assert len(events) == 2
+        assert [event.stream_position for event in revisions] == [1, 2, 3]
+
+
+async def test_confirmation_uses_event_store_without_prior_publication(
+    queue_request: AsyncContainer,
+    member_key: MemberKey,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    store = await queue_request.get(EventStore)
+    journal = await queue_request.get(MemberHistoryReader)
+    outbox = await queue_request.get(Outbox)
+    observed = observation(member_key, 1)
+
+    async with manager.transaction():
+        stream = await store.get_or_create_stream(MEMBER)
+        member = GuildMemberAggregate(id=stream)
+        discovery = GuildMemberDiscoveredDomainEvent(
+            aggregate_id=stream,
+            observation=observed,
+        )
+        member.observe(discovery)
+        await store.save(
+            member.pull_events(),
+            expected_version=member.loaded_version,
+            observation_id=observed.observation_id,
+        )
+
+    confirmation = replace(
+        member_update(member_observed),
+        joined_at=observed.observed_at - timedelta(days=1),
+    )
+    await _deliver(queue_request, confirmation)
+
+    async with manager.transaction():
+        assert len(await store.load(stream)) == 2
+        first, second = await journal.read_page("11", after=0, through=2, limit=2)
+        assert first.action == "discovered"
+        assert second.action == "joined"
+        assert first.fact_id == second.fact_id == discovery.id
+        assert second.revision == 2
+        assert second.occurred_at == confirmation.joined_at
+
+        _, published = await _published(outbox)
+        assert [event.event_id for event in published] == [second.event_id]

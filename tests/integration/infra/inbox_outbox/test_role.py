@@ -39,6 +39,9 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildRoleObservedIntegrationEvent,
     ObservedMemberRoles,
 )
+from src.infra.adapters.message_broker.integration_events.guild_history import (
+    GuildMemberRoleRecordedIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
     GuildMemberSnapshotIntegrationEvent,
@@ -320,7 +323,7 @@ async def test_delete_closes_only_active_assignments_in_one_guild(
         assert len(affected) == 2
 
         initial = set(await session.scalars(select(OutboxMessageModel.event_id)))
-        assert len(initial) == 3
+        assert len(initial) == 10
 
     await _deliver(queue_request, deleted)
     await _deliver(queue_request, replace(deleted, event_id=uuid4()))
@@ -367,9 +370,25 @@ async def test_delete_closes_only_active_assignments_in_one_guild(
                 OutboxMessageModel.aggregate_type == "GuildMember",
             )
         )
-        snapshots = [
+        published = [
             mapper.to_event(OutboxMessageModelConvertor.from_orm(row)) for row in rows
         ]
+        snapshots = [
+            e for e in published if isinstance(e, GuildMemberSnapshotIntegrationEvent)
+        ]
+        revisions = [
+            e
+            for e in published
+            if isinstance(e, GuildMemberRoleRecordedIntegrationEvent)
+        ]
+
+        assert len(published) == 4
+        assert {e.stream_position for e in revisions} == {6, 7}
+        assert {e.user_id for e in revisions} == {"22", "23"}
+        for revision in revisions:
+            assert revision.action == "role_deleted"
+            assert revision.role_id == "33"
+            assert revision.observation_id == deleted.observation_id
 
         (closed,) = await _role_publications(queue_request)
         assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
@@ -484,7 +503,7 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         assert await reader.active_members(role_key) == []
         assert await store.has_observation(stream_id, deleted.observation_id)
         current = set(await session.scalars(select(OutboxMessageModel.event_id)))
-        assert len(current - initial) == 2
+        assert len(current - initial) == 3
 
         (closed,) = await _role_publications(queue_request)
         assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
