@@ -62,6 +62,7 @@ class InboxMessageNotFoundException(InboxException):
 )
 class InboxMessageRejectedException(InboxException):
     event_id: UUID
+    retry_key: str | None = None
 
     @property
     def message(self) -> str:

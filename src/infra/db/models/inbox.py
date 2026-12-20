@@ -5,7 +5,7 @@ from datetime import (
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Computed, Index, UniqueConstraint
+from sqlalchemy import Computed, FetchedValue, Index, UniqueConstraint
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -67,6 +67,7 @@ class InboxMessageModel(TimedBaseModel):
         nullable=True,
     )
 
+    retry_key: Mapped[str | None] = mapped_column(server_default=FetchedValue())
     queue_key: Mapped[str] = mapped_column(
         Computed(
             "CASE WHEN subscription = 'command' AND aggregate_type = 'DiscordObservation' "
@@ -76,6 +77,12 @@ class InboxMessageModel(TimedBaseModel):
     )
 
     __table_args__ = (
+        Index(
+            "ix_inbox_retry_key",
+            subscription,
+            retry_key,
+            postgresql_where=retry_key.is_not(None),
+        ),
         UniqueConstraint(
             "subscription", "event_id", name="uq_inbox_subscription_event"
         ),

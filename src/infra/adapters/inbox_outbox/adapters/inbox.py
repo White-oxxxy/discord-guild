@@ -170,14 +170,16 @@ class SQLAlchemyInboxAdapter(Inbox):
         event_id: UUID,
         *,
         subscription: InboxSubscription,
+        retry_key: str | None = None,
     ) -> None:
-        await self._finish(event_id, subscription, MessageStatus.FAILED)
+        await self._finish(event_id, subscription, MessageStatus.FAILED, retry_key)
 
     async def _finish(
         self,
         event_id: UUID,
         subscription: InboxSubscription,
         status: MessageStatus,
+        retry_key: str | None = None,
     ) -> None:
         stmt: Update = (
             update(InboxMessageModel)
@@ -188,6 +190,7 @@ class SQLAlchemyInboxAdapter(Inbox):
             )
             .values(
                 status=status,
+                retry_key=retry_key,
                 processed_at=func.now() if status == MessageStatus.PROCESSED else None,
             )
             .returning(InboxMessageModel.id)
@@ -232,6 +235,30 @@ class SQLAlchemyInboxAdapter(Inbox):
             )
 
     @override
+    async def requeue_waiting(
+        self,
+        retry_key: str,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool:
+        inbox = InboxMessageModel
+        candidates = await self._session.scalars(
+            select(inbox.event_id)
+            .where(
+                inbox.subscription == subscription,
+                inbox.retry_key == retry_key,
+                inbox.status == MessageStatus.FAILED,
+            )
+            .limit(2)
+        )
+        events = candidates.all()
+
+        if len(events) != 1:
+            return False
+
+        return await self.requeue_failed(events[0], subscription=subscription)
+
+    @override
     async def requeue_failed(
         self,
         event_id: UUID,
@@ -245,7 +272,7 @@ class SQLAlchemyInboxAdapter(Inbox):
                 InboxMessageModel.subscription == subscription,
                 InboxMessageModel.status == MessageStatus.FAILED,
             )
-            .values(status=MessageStatus.PENDING, processed_at=None)
+            .values(status=MessageStatus.PENDING, processed_at=None, retry_key=None)
             .returning(InboxMessageModel.id)
         )
 

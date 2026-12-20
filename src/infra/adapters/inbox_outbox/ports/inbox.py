@@ -39,7 +39,16 @@ class Inbox(ABC):
         event_id: UUID,
         *,
         subscription: InboxSubscription,
+        retry_key: str | None = None,
     ) -> None: ...
+
+    @abstractmethod
+    async def requeue_waiting(
+        self,
+        retry_key: str,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool: ...
 
     @abstractmethod
     async def requeue_failed(

@@ -59,6 +59,7 @@ class InboxProcessor:
 
                     await self._inbox.mark_as_failed(
                         event_id=event.event_id,
+                        retry_key=err.retry_key,
                         subscription=self.subscription,
                     )
 
