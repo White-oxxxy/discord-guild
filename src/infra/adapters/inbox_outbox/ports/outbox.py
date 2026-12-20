@@ -14,6 +14,9 @@ class Outbox(ABC):
     async def add(self, event: DomainEvent | BaseIntegrationEvent) -> None: ...
 
     @abstractmethod
+    async def add_many(self, events: tuple[BaseIntegrationEvent, ...]) -> None: ...
+
+    @abstractmethod
     async def get_next_pending(self) -> BaseIntegrationEvent | None: ...
 
     @abstractmethod

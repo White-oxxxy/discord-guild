@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.domain.event.base import DomainEvent
 from src.infra.adapters.inbox_outbox.adapters.pending import next_pending
 from src.infra.adapters.inbox_outbox.exception.outbox import (
+    OutboxBatchIntegrityException,
     OutboxMessageAlreadyExistException,
     OutboxMessageNotFoundException,
 )
@@ -76,6 +77,31 @@ class SQLAlchemyOutboxAdapter(Outbox):
                 raise OutboxMessageAlreadyExistException(
                     event_id=message.event_id
                 ) from err
+
+    @override
+    async def add_many(self, events: tuple[BaseIntegrationEvent, ...]) -> None:
+        with LogContext(operation="outbox.add_many", event_count=len(events)):
+            models = [
+                self._model_message_convertor.to_orm(
+                    message=self._events.to_message(event)
+                )
+                for event in events
+            ]
+            self._session.add_all(models)
+
+            try:
+                await self._session.flush()
+            except IntegrityError as err:
+                logger.exception(
+                    msg="Outbox: failed to add batch",
+                    extra={"error_type": type(err).__name__, "log_type": LogType.DEV},
+                )
+                raise OutboxBatchIntegrityException() from err
+
+            logger.debug(
+                msg="Outbox: added batch",
+                extra={"event_count": len(events), "log_type": LogType.DEV},
+            )
 
     @override
     async def get_next_pending(self) -> BaseIntegrationEvent | None:

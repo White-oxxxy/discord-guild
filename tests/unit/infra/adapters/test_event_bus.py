@@ -25,11 +25,16 @@ from src.infra.adapters.log.context import LogContext
 from src.infra.adapters.message_broker.integration_events.discord_profile import (
     DiscordProfileSnapshotIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.guild_history import (
+    GuildMemberRoleRecordedIntegrationEvent,
+    GuildMembershipRecordedIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.guild_role import (
     GuildRoleDeletedIntegrationEvent,
     GuildRoleSnapshotIntegrationEvent,
 )
 from tests.factories.history import role_observation
+from tests.factories.member_history import make_membership_revision, make_role_revision
 
 
 @pytest.mark.parametrize("failed", [False, True])
@@ -145,3 +150,44 @@ async def test_role_outbox_contract(
         "valid_from": occurred_at.isoformat(),
     }
     assert outgoing.to_event(message) == deleted
+
+
+async def test_history_outbox_preserves_publication_metadata(
+    outgoing: OutboxEventMapper,
+) -> None:
+    outbox = AsyncMock(spec=Outbox)
+    bus = EventBusAdapter(outbox)
+    member = make_membership_revision()
+    role = replace(
+        make_role_revision(member),
+        revision=2,
+        stream_position=2**64 - 1,
+        supporting_observation_ids=(uuid4(), uuid4()),
+        correction_reason="local evidence",
+        retracted=True,
+    )
+
+    for revision in (member, role):
+        await bus.publish(revision)
+        event = outbox.add.await_args_list[-1].kwargs["event"]
+
+        assert isinstance(
+            event,
+            (
+                GuildMembershipRecordedIntegrationEvent,
+                GuildMemberRoleRecordedIntegrationEvent,
+            ),
+        )
+        assert event.event_id == revision.event_id
+        assert event.event_type == revision.event_type
+        assert event.aggregate_id == str(revision.aggregate_id)
+        assert event.accurate_at == revision.recorded_at
+        assert event.source == revision.source.value
+        assert event.delivery == revision.delivery.value
+        assert event.stream_position == revision.stream_position
+        assert event.supporting_observation_ids == revision.supporting_observation_ids
+        assert event.retracted == revision.retracted
+
+        message = outgoing.to_message(event)
+        assert "correction_reason" not in message.payload
+        assert outgoing.to_event(message) == event

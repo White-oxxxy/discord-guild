@@ -53,3 +53,14 @@ class OutboxMessageNotFoundException(OutboxException):
         message = f"Message with event id {self.event_id} not found!"
 
         return message
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class OutboxBatchIntegrityException(OutboxException):
+    @property
+    def message(self) -> str:
+        return "Cannot persist the outbox batch due to an integrity constraint"

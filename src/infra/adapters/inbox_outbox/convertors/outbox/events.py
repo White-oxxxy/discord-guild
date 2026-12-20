@@ -8,6 +8,7 @@ from adaptix.conversion import (
     link_constant,
 )
 
+from src.application.dto.history import MemberRoleRevision, MembershipRevision
 from src.application.event.member import DiscordProfileSnapshot, GuildMemberSnapshot
 from src.application.event.role import GuildRoleSnapshot
 from src.application.ports.event_bus import PublishedEvent
@@ -20,6 +21,10 @@ from src.infra.adapters.message_broker.integration_events.base import (
 )
 from src.infra.adapters.message_broker.integration_events.discord_profile import (
     DiscordProfileSnapshotIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.guild_history import (
+    GuildMemberRoleRecordedIntegrationEvent,
+    GuildMembershipRecordedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
@@ -49,6 +54,14 @@ _SNAPSHOT = (
 )
 
 
+_HISTORY = (
+    link(P.aggregate_id, P.aggregate_id, coercer=str),
+    link(P.recorded_at, P.accurate_at),
+    link(P.source, P.source, coercer=attrgetter("value")),
+    link(P.delivery, P.delivery, coercer=attrgetter("value")),
+)
+
+
 _DOMAIN_EVENT = (
     link(P.id, P.event_id),
     link(
@@ -70,6 +83,18 @@ _DOMAIN_EVENT = (
 
 
 class DirectoryEventConvertor:
+    @staticmethod
+    @impl_converter(recipe=_HISTORY)
+    def from_membership_revision(
+        event: MembershipRevision,
+    ) -> GuildMembershipRecordedIntegrationEvent: ...
+
+    @staticmethod
+    @impl_converter(recipe=_HISTORY)
+    def from_role_revision(
+        event: MemberRoleRevision,
+    ) -> GuildMemberRoleRecordedIntegrationEvent: ...
+
     @staticmethod
     @impl_converter(
         recipe=[
@@ -126,6 +151,7 @@ class DirectoryEventConvertor:
                 coercer=attrgetter("observed_at"),
             ),
             link(P.occurred_at, P.left_at),
+            link(P.created_at, P.accurate_at),
             link_constant(P.end_reason, value="gateway"),
             allow_unlinked_optional(P.ANY),
         ]
@@ -168,6 +194,12 @@ class DirectoryEventConvertor:
 
 def to_outbox_event(event: PublishedEvent) -> BaseIntegrationEvent:
     match event:
+        case MembershipRevision():
+            return DirectoryEventConvertor.from_membership_revision(event)
+
+        case MemberRoleRevision():
+            return DirectoryEventConvertor.from_role_revision(event)
+
         case DiscordProfileSnapshot():
             return DirectoryEventConvertor.from_profile(event)
 

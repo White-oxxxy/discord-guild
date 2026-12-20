@@ -17,7 +17,11 @@ class EventBusAdapter(EventBus):
     _outbox: Outbox
 
     @override
-    async def publish(self, event: PublishedEvent) -> None:
+    async def publish(self, event: PublishedEvent | tuple[PublishedEvent, ...]) -> None:
+        if isinstance(event, tuple):
+            await self._outbox.add_many(tuple(to_outbox_event(item) for item in event))
+            return
+
         outbox_event = to_outbox_event(event)
 
         with event_log_context(outbox_event, operation="event_bus.publish"):

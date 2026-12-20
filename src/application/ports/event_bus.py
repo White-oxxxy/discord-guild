@@ -1,6 +1,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
+from src.application.dto.history import MemberHistoryRevision
 from src.application.event.member import DiscordProfileSnapshot, GuildMemberSnapshot
 from src.application.event.role import GuildRoleSnapshot
 from src.domain.event.member import GuildMemberLeftDomainEvent
@@ -10,6 +11,7 @@ type PublishedEvent = (
     DiscordProfileSnapshot
     | GuildMemberSnapshot
     | GuildMemberLeftDomainEvent
+    | MemberHistoryRevision
     | GuildRoleSnapshot
     | GuildRoleDeletedDomainEvent
 )
@@ -18,4 +20,6 @@ type PublishedEvent = (
 @dataclass
 class EventBus(ABC):
     @abstractmethod
-    async def publish(self, event: PublishedEvent) -> None: ...
+    async def publish(
+        self, event: PublishedEvent | tuple[PublishedEvent, ...]
+    ) -> None: ...
