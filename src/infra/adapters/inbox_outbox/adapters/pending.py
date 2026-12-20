@@ -11,9 +11,20 @@ async def next_pending[T: (InboxMessageModel, OutboxMessageModel)](
     model: type[T],
     *filters: ColumnElement[bool],
 ) -> T | None:
-    aggregate = (model.source_context, model.aggregate_type, model.aggregate_id)
+    key = (
+        InboxMessageModel.queue_key
+        if model is InboxMessageModel
+        else model.aggregate_id
+    )
+
+    aggregate = (model.source_context, model.aggregate_type, key)
     candidates = (
-        select(model.id, *aggregate)
+        select(
+            model.id,
+            model.source_context,
+            model.aggregate_type,
+            key.label("partition_key"),
+        )
         .where(
             *filters,
             model.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
@@ -42,7 +53,7 @@ async def next_pending[T: (InboxMessageModel, OutboxMessageModel)](
             != tuple_(
                 candidate.source_context,
                 candidate.aggregate_type,
-                candidate.aggregate_id,
+                candidate.partition_key,
             )
         )
 

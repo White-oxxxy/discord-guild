@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from uuid import uuid4
@@ -40,6 +41,7 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
 from src.infra.db.models.inbox import InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
+from tests.factories.observations import member_update
 
 COMMAND = InboxSubscription.COMMAND
 
@@ -313,7 +315,7 @@ async def test_locked_message_is_not_claimed_twice(
         async with manager.transaction():
             assert await inbox.get_next_pending(subscription=COMMAND) == member_observed
 
-            async with other_manager.transaction():
+            async with asyncio.timeout(10), other_manager.transaction():
                 assert await other.get_next_pending(subscription=COMMAND) is None
 
             await inbox.mark_as_processed(
@@ -348,3 +350,44 @@ async def test_rejection_discards_handler_changes(
             == MessageStatus.FAILED
         )
         assert await session.scalar(select(OutboxMessageModel.id)) is None
+
+
+async def test_busy_guild_skips_its_next_command_only(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    inbox = await queue_request.get(Inbox)
+    following = replace(
+        member_update(member_observed),
+        user_id="23",
+    )
+    other_guild = replace(
+        member_update(following),
+        guild_id="99",
+    )
+
+    async with manager.transaction():
+        for item in (member_observed, following, other_guild):
+            await inbox.add(item, subscription=COMMAND)
+
+    async with create_container() as app, app() as request:
+        other = await request.get(Inbox)
+        other_manager = await request.get(TransactionalManager)
+
+        async with manager.transaction():
+            assert await inbox.get_next_pending(subscription=COMMAND) == member_observed
+
+            async with asyncio.timeout(10), other_manager.transaction():
+                assert await other.get_next_pending(subscription=COMMAND) == other_guild
+                await other.mark_as_processed(
+                    other_guild.event_id, subscription=COMMAND
+                )
+                assert await other.get_next_pending(subscription=COMMAND) is None
+
+            await inbox.mark_as_processed(
+                member_observed.event_id, subscription=COMMAND
+            )
+
+        async with manager.transaction():
+            assert await inbox.get_next_pending(subscription=COMMAND) == following

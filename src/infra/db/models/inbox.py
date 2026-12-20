@@ -5,7 +5,7 @@ from datetime import (
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Index, UniqueConstraint
+from sqlalchemy import Computed, Index, UniqueConstraint
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
@@ -23,6 +23,7 @@ from src.infra.db.models.base import TimedBaseModel
 
 class InboxMessageModel(TimedBaseModel):
     __tablename__ = "inbox"
+    __mapper_args__ = {"eager_defaults": False}
 
     id: Mapped[UUID] = mapped_column(
         primary_key=True,
@@ -66,18 +67,26 @@ class InboxMessageModel(TimedBaseModel):
         nullable=True,
     )
 
+    queue_key: Mapped[str] = mapped_column(
+        Computed(
+            "CASE WHEN subscription = 'command' AND aggregate_type = 'DiscordObservation' "
+            "THEN coalesce(payload->>'guild_id', aggregate_id) ELSE aggregate_id END",
+            persisted=True,
+        )
+    )
+
     __table_args__ = (
         UniqueConstraint(
             "subscription", "event_id", name="uq_inbox_subscription_event"
         ),
         Index(
-            "ix_inbox_subscription_queue",
+            "ix_inbox_partition_queue",
             subscription,
             event_created_at,
             id,
             source_context,
             aggregate_type,
-            aggregate_id,
+            queue_key,
             postgresql_where=status.in_(
                 (MessageStatus.PENDING, MessageStatus.PROCESSING)
             ),

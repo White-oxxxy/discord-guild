@@ -16,7 +16,7 @@ class InboxMessageModelConvertor:
         recipe=[
             link(P.created_at, P.event_created_at),
             link_constant(P.created_at, value=None),
-            allow_unlinked_optional(P.updated_at),
+            allow_unlinked_optional(P.updated_at, P.queue_key),
         ]
     )
     def to_orm(message: InboxMessage) -> InboxMessageModel: ...
