@@ -3,12 +3,17 @@ from dataclasses import dataclass
 from typing import override
 
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
-from src.application.command.member.late import validate_late_member
+from src.application.command.member.late import resolve_late_member
 from src.application.command.member.observe_guild_member.command import (
     ObserveGuildMemberCommand,
 )
 from src.application.command.member.observe_guild_member.exception import (
+    MissingMemberTransitionException,
     ObservationIdentityConflictException,
+)
+from src.application.command.member.reconciliation import (
+    needs_predecessor,
+    recover_departure,
 )
 from src.application.command.member.snapshots import SnapshotFactory
 from src.application.command.member.validator import validate_member
@@ -115,17 +120,24 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
                 return
 
             member, history = loaded
-            latest = await self._positions.latest_member_position(
+            latest_member = await self._positions.latest_member_position(
                 command.guild_id, command.user_id
             )
 
+            latest = latest_member
             if member.last_observation is not None:
-                latest = max(latest, member.last_observation.position)
+                latest = max(latest_member, member.last_observation.position)
+
+            historical = None
 
             if command.stream_position < latest:
-                await validate_late_member(command, history, self._event_store)
-                context.unchanged = True
-                return
+                historical = await resolve_late_member(
+                    command, history, self._event_store, self._positions
+                )
+
+                if historical is None:
+                    context.unchanged = True
+                    return
 
             observation = MemberObservation(
                 key=MemberKey(
@@ -140,15 +152,43 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             )
 
             try:
-                changes = self._member_events(command, member, observation, history)
+                if historical is not None:
+                    changes = MemberEventFactory.from_observation(
+                        historical,
+                        observation,
+                        joined=False,
+                        joined_at=command.joined_at,
+                        opening_fact=_opening_fact(historical, history),
+                    )
+                else:
+                    departures = await recover_departure(
+                        command,
+                        member,
+                        self._positions,
+                        self._event_store,
+                        latest_member,
+                    )
+
+                    for departure in departures:
+                        member.observe(departure)
+
+                    changes = self._member_events(command, member, observation, history)
 
                 for event in changes:
                     member.observe(event)
 
+            except MembershipConflictException as err:
+                if historical is None and needs_predecessor(command, member):
+                    through = await self._positions.applied_position(command.guild_id)
+
+                    if command.stream_position > through + 1:
+                        raise MissingMemberTransitionException() from err
+
+                raise ObservationIdentityConflictException() from err
+
             except (
                 InvalidFactRevisionException,
                 MemberObservationConflictException,
-                MembershipConflictException,
             ) as err:
                 raise ObservationIdentityConflictException() from err
 
@@ -166,13 +206,22 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             ):
                 raise ObservationIdentityConflictException()
 
-            profile_changed = await self._observe_profile(command, observation)
+            profile_changed = historical is None and await self._observe_profile(
+                command, observation
+            )
             saved, entries = await self._save(command.observation_id, member)
 
-            if saved and isinstance(saved[-1], GuildMemberLeftDomainEvent):
+            if historical is not None:
+                context.unchanged = not saved
+
+            elif saved and isinstance(saved[-1], GuildMemberLeftDomainEvent):
                 await self._event_bus.publish(saved[-1])
 
             elif saved or command.action == "snapshot":
+                for event in saved:
+                    if isinstance(event, GuildMemberLeftDomainEvent):
+                        await self._event_bus.publish(event)
+
                 snapshot = SnapshotFactory.from_member(
                     member,
                     valid_from=command.observed_at,

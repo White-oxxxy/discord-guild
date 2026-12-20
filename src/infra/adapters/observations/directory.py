@@ -4,6 +4,8 @@ from src.application.command.directory_sync.check import DirectorySyncCheck
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageRejectedException,
 )
+from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -18,11 +20,17 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
     CollectionCoverageChangedIntegrationEvent,
 )
 from src.infra.adapters.observations.base import ObservationValidator
-from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
+from src.infra.adapters.observations.coverage.handler import (
+    CoverageChangedHandler,
+    coverage_retry_key,
+)
 from src.infra.adapters.observations.directory_sync.handler import (
     DirectorySyncObservedHandler,
 )
-from src.infra.adapters.observations.member.handler import MemberObservedHandler
+from src.infra.adapters.observations.member.handler import (
+    MemberObservedHandler,
+    member_retry_key,
+)
 from src.infra.adapters.observations.member_audit.handler import (
     MemberAuditObservedHandler,
 )
@@ -35,6 +43,7 @@ from src.infra.projections.directory import DirectoryPositionProjection
     kw_only=True,
 )
 class DirectoryObservationHandler:
+    _inbox: Inbox
     _member: MemberObservedHandler
     _directory_sync: DirectorySyncObservedHandler
     _member_audit: MemberAuditObservedHandler
@@ -46,6 +55,12 @@ class DirectoryObservationHandler:
     async def handle(self, event: BaseIntegrationEvent) -> None:
         if isinstance(event, CollectionCoverageChangedIntegrationEvent):
             await self._coverage.handle(event)
+            await self._inbox.requeue_waiting(
+                coverage_retry_key(
+                    event.guild_id, event.activity_family, event.aggregate_version + 1
+                ),
+                subscription=InboxSubscription.COMMAND,
+            )
             return
 
         if not isinstance(event, DirectoryObservation):
@@ -76,6 +91,11 @@ class DirectoryObservationHandler:
 
         if through is None:
             return
+
+        await self._inbox.requeue_waiting(
+            member_retry_key(event.guild_id, through + 1),
+            subscription=InboxSubscription.COMMAND,
+        )
 
         completed = (
             isinstance(event, GuildDirectorySyncObservedIntegrationEvent)

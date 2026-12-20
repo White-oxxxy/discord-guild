@@ -39,3 +39,16 @@ class CoverageConflictException(ObserveCoverageCommandHandlerException):
     @property
     def message(self) -> str:
         return "Coverage conflicts with the recorded history"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class MissingCoverageVersionException(CoverageConflictException):
+    version: int
+
+    @property
+    def message(self) -> str:
+        return "A preceding coverage version is missing"

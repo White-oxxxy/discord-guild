@@ -8,11 +8,16 @@ from src.application.command.member.observe_guild_member.command import (
 from src.application.command.member.observe_guild_member.exception import (
     ObservationIdentityConflictException,
 )
+from src.application.command.member.reconciliation import reconcile_add
+from src.application.ports.readers.directory_position.reader import (
+    DirectoryPositionReader,
+)
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberProfileChangedDomainEvent,
+    MemberFactTimeConfirmedDomainEvent,
 )
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
@@ -44,30 +49,46 @@ def _validate_profile[Profile: (MemberProfile, DiscordProfile)](
             raise ObservationIdentityConflictException()
 
 
-async def validate_late_member(
-    command: ObserveGuildMemberCommand,
+def _before_position(
     history: list[DomainEvent],
-    store: EventStore,
-) -> None:
-    if command.action not in ("snapshot", "update"):
-        raise ObservationIdentityConflictException()
+    position: int,
+) -> list[DomainEvent]:
+    earlier: list[DomainEvent] = []
 
-    earlier: list[DomainEvent] = [
-        event
-        for event in history
-        if isinstance(event, GuildMemberDomainEvent)
-        and event.observation.position < command.stream_position
-    ]
+    for event in history:
+        if not isinstance(event, GuildMemberDomainEvent):
+            raise ObservationIdentityConflictException()
+
+        if event.observation.position >= position:
+            break
+
+        earlier.append(event)
 
     if not earlier:
         raise ObservationIdentityConflictException()
 
+    return earlier
+
+
+async def resolve_late_member(
+    command: ObserveGuildMemberCommand,
+    history: list[DomainEvent],
+    store: EventStore,
+    positions: DirectoryPositionReader,
+) -> GuildMemberAggregate | None:
+    match command.action:
+        case "add":
+            earlier = await reconcile_add(command, history, positions)
+
+        case "snapshot" | "update":
+            earlier = _before_position(history, command.stream_position)
+
+        case _:
+            raise ObservationIdentityConflictException()
+
     member = GuildMemberAggregate.rehydrate(earlier)
 
     if member.membership_id is None:
-        raise ObservationIdentityConflictException()
-
-    if command.joined_at is not None and command.joined_at != member.joined_at:
         raise ObservationIdentityConflictException()
 
     if command.role_ids is not None and (
@@ -75,6 +96,11 @@ async def validate_late_member(
         or {role.value for role in member.roles.ids} != set(command.role_ids)
     ):
         raise ObservationIdentityConflictException()
+
+    effective_at = command.observed_at
+
+    if command.action == "add" and member.opened_at is not None:
+        effective_at = member.opened_at
 
     if command.member_profile is not None:
         _validate_profile(
@@ -85,9 +111,38 @@ async def validate_late_member(
                 if isinstance(event, GuildMemberProfileChangedDomainEvent)
                 and event.membership_id == member.membership_id
             ),
-            command.member_profile_occurred_at or command.observed_at,
+            command.member_profile_occurred_at or effective_at,
         )
 
+    await _validate_discord_profile(command, store, effective_at)
+
+    if command.joined_at is None:
+        return None
+
+    joined_at = next(
+        (
+            event.occurred_at
+            for event in reversed(history)
+            if isinstance(event, MemberFactTimeConfirmedDomainEvent)
+            and event.fact_id == member.membership_id
+        ),
+        member.joined_at,
+    )
+
+    if command.joined_at == joined_at:
+        return None
+
+    if joined_at is not None:
+        raise ObservationIdentityConflictException()
+
+    return member
+
+
+async def _validate_discord_profile(
+    command: ObserveGuildMemberCommand,
+    store: EventStore,
+    effective_at: datetime,
+) -> None:
     if command.discord_profile is None:
         return
 
@@ -108,5 +163,5 @@ async def validate_late_member(
             for event in profile_history
             if isinstance(event, DiscordProfileDomainEvent)
         ),
-        command.discord_profile_occurred_at or command.observed_at,
+        command.discord_profile_occurred_at or effective_at,
     )

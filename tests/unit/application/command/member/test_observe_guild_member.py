@@ -11,13 +11,19 @@ from src.application.command.member.observe_guild_member.command import (
 )
 from src.application.command.member.observe_guild_member.exception import (
     InvalidObservationException,
+    ObservationIdentityConflictException,
 )
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
 )
 from src.application.command.member.validator import validate_member
 from src.application.ports.event_bus import EventBus
+from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event_store.base import EventStore
+from src.domain.factories.member import MemberEventFactory
+from src.domain.values.member.base import MemberKey
+from src.domain.values.profile.base import MemberProfile
+from tests.factories.history import observation, roles
 
 
 @pytest.fixture
@@ -80,6 +86,64 @@ async def test_invalid_observation(
         await handler.handle(invalid)
 
     store.get_or_create_stream.assert_not_awaited()
+    bus.publish.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("role_ids", "nickname"),
+    [
+        (("44",), "Alice"),
+        (("33",), "Bob"),
+        (("33",), None),
+    ],
+)
+async def test_conflicting_snapshot_cannot_confirm_join_time(
+    command: ObserveGuildMemberCommand,
+    member: GuildMemberAggregate,
+    member_key: MemberKey,
+    role_ids: tuple[str, ...],
+    nickname: str | None,
+) -> None:
+    first = observation(member_key, 1)
+
+    for event in MemberEventFactory.from_observation(
+        member,
+        first,
+        joined=False,
+        roles=roles("33"),
+        profile=MemberProfile(nickname="Alice"),
+    ):
+        member.observe(event)
+
+    store = AsyncMock(spec=EventStore)
+    store.get_or_create_stream.return_value = member.id
+    store.has_observation.return_value = False
+    store.load.return_value = member.pull_events()
+    positions = AsyncMock()
+    positions.latest_member_position.return_value = 3
+    bus = AsyncMock(spec=EventBus)
+    handler = ObserveGuildMemberCommandHandler(
+        _event_store=store,
+        _member_roles=AsyncMock(),
+        _positions=positions,
+        _event_bus=bus,
+    )
+    snapshot = replace(
+        command,
+        action="snapshot",
+        source="reconciliation",
+        delivery="import",
+        sync_id=uuid4(),
+        stream_position=2,
+        joined_at=first.observed_at,
+        role_ids=role_ids,
+        member_profile=MemberProfile(nickname=nickname),
+    )
+
+    with pytest.raises(ObservationIdentityConflictException):
+        await handler.handle(snapshot)
+
+    store.save.assert_not_awaited()
     bus.publish.assert_not_awaited()
 
 

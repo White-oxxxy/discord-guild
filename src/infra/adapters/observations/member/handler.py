@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 
 from src.application.command.member.exception import CommandHandlerMemberException
+from src.application.command.member.observe_guild_member.exception import (
+    MissingMemberTransitionException,
+)
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
 )
@@ -11,6 +14,10 @@ from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
 from src.infra.adapters.observations.member.factory import MemberCommandFactory
+
+
+def member_retry_key(guild_id: str, position: int) -> str:
+    return f"member:{guild_id}:{position}"
 
 
 @dataclass(
@@ -26,6 +33,12 @@ class MemberObservedHandler:
 
         try:
             await self._observe.handle(command)
+
+        except MissingMemberTransitionException as err:
+            raise InboxMessageRejectedException(
+                event_id=event.event_id,
+                retry_key=member_retry_key(command.guild_id, command.stream_position),
+            ) from err
 
         except CommandHandlerMemberException as err:
             raise InboxMessageRejectedException(event_id=event.event_id) from err

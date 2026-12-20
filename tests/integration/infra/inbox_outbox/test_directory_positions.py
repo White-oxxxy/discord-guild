@@ -1,6 +1,8 @@
 from dataclasses import replace
+from datetime import timedelta
 from uuid import uuid4
 
+import pytest
 from dishka import AsyncContainer
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -9,12 +11,16 @@ from src.application.command.coverage.check import HistoryCoverageCheck
 from src.application.ports.readers.directory_position.reader import (
     DirectoryPositionReader,
 )
+from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
+from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.role.base import GuildRoleAggregate
+from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
@@ -29,10 +35,15 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
     ObservedProfileText,
 )
+from src.infra.adapters.message_broker.integration_events.guild_history import (
+    GuildMembershipRecordedIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
+from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.models.directory import DirectoryObservationModel
+from src.infra.db.models.inbox import InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update, role_update
 
@@ -221,23 +232,33 @@ async def test_restore_missing_coverage_version_from_inbox(
     subscription = InboxSubscription.COMMAND
 
     await _deliver(queue_request, first)
+    fourth = replace(third, event_id=uuid4(), aggregate_version=4, stream_position=6)
+    await _deliver(queue_request, fourth, MessageStatus.FAILED)
     await _deliver(queue_request, third, MessageStatus.FAILED)
+    await _deliver(
+        queue_request,
+        replace(second, event_id=uuid4(), activity_family="roles", aggregate_version=1),
+    )
+    assert await processor.process_next() is None
+
     await _deliver(queue_request, second)
 
     async with manager.transaction():
         assert not await inbox.requeue_failed(first.event_id, subscription=subscription)
-        assert await inbox.requeue_failed(third.event_id, subscription=subscription)
         assert not await inbox.requeue_failed(third.event_id, subscription=subscription)
 
     assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() is None
 
     async with manager.transaction():
         stream_id = await store.find_stream(KEY)
         assert stream_id is not None
         assert await store.has_observation(stream_id, third.event_id)
+        assert await store.has_observation(stream_id, fourth.event_id)
         coverage = GuildHistoryCoverageAggregate.rehydrate(await store.load(stream_id))
         assert coverage.checkpoint is not None
-        assert coverage.checkpoint.collector_version == 3
+        assert coverage.checkpoint.collector_version == 4
         assert await reader.applied_position("11") == 0
 
 
@@ -383,7 +404,7 @@ async def test_late_member_snapshot_checks_both_profiles_and_roles_at_the_gap(
         replace(member_update(first), roles=changed.roles),
         replace(member_update(first), discord_profile=changed.discord_profile),
         replace(member_update(first), member_profile=changed.member_profile),
-        replace(member_update(first), joined_at=first.observed_at),
+        replace(member_update(first), joined_at=late.observed_at),
         replace(member_update(first), action="add"),
         replace(member_update(first), action="remove"),
     ):
@@ -421,6 +442,11 @@ async def test_late_member_update_requires_an_active_period_at_its_position(
         await _deliver(queue_request, event)
 
     await _deliver(queue_request, absent, MessageStatus.FAILED)
+    await _deliver(
+        queue_request,
+        replace(member_update(first), joined_at=late.observed_at),
+        MessageStatus.FAILED,
+    )
     await _deliver(queue_request, late)
 
     async with manager.transaction():
@@ -452,3 +478,324 @@ async def test_late_member_roles_before_role_deletion(
 
     async with manager.transaction():
         assert await reader.applied_position(first.guild_id) == 3
+
+
+async def test_late_join_time_preserves_newer_state_and_replays_once(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    store = await queue_request.get(EventStore)
+    reader = await queue_request.get(DirectoryPositionReader)
+    journal = await queue_request.get(MemberHistoryReader)
+    outbox = await queue_request.get(Outbox)
+    first = replace(member_observed, stream_position=1)
+    late = replace(
+        member_update(first),
+        action="snapshot",
+        source="reconciliation",
+        delivery="import",
+        sync_id=uuid4(),
+        joined_at=first.observed_at - timedelta(days=1),
+        roles=first.roles,
+        member_profile=first.member_profile,
+        discord_profile=first.discord_profile,
+    )
+    matching = replace(member_update(late), joined_at=late.joined_at)
+    changed = replace(
+        member_update(matching),
+        roles=ObservedMemberRoles(role_ids=()),
+        member_profile=ObservedMemberProfile(nickname=ObservedProfileText(value="Bob")),
+        discord_profile=ObservedDiscordProfile(username="bob"),
+    )
+
+    await _deliver(queue_request, first)
+    await _deliver(queue_request, changed)
+
+    async with manager.transaction():
+        stream = await store.find_stream(
+            StreamKey(
+                aggregate_type=AggregateType.GUILD_MEMBER, guild_id="11", entity_id="22"
+            )
+        )
+        profile = await store.find_stream(
+            StreamKey(aggregate_type=AggregateType.DISCORD_PROFILE, entity_id="22")
+        )
+        assert stream is not None and profile is not None
+        history = await store.load(stream)
+        current = GuildMemberAggregate.rehydrate(history)
+        profile_history = await store.load(profile)
+        position = await journal.latest_position("11")
+        while (pending := await outbox.get_next_pending()) is not None:
+            await outbox.mark_as_published(pending.event_id)
+
+    await _deliver(queue_request, late)
+    await _deliver(queue_request, replace(late, event_id=uuid4()))
+    await _deliver(
+        queue_request,
+        replace(member_update(late), joined_at=first.observed_at),
+        MessageStatus.FAILED,
+    )
+    await _deliver(queue_request, matching)
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 4
+        assert await store.load(profile) == profile_history
+        updated = await store.load(stream)
+        assert updated[:-1] == history
+        confirmation = updated[-1]
+        assert isinstance(confirmation, MemberFactTimeConfirmedDomainEvent)
+        assert confirmation.observation.observation_id == late.observation_id
+
+        restored = GuildMemberAggregate.rehydrate(updated)
+        assert restored.joined_at == late.joined_at
+        assert restored.last_observation == current.last_observation
+        assert restored.roles == current.roles
+        assert restored.profile == current.profile
+
+        published = await outbox.get_next_pending()
+        assert isinstance(published, GuildMembershipRecordedIntegrationEvent)
+        assert published.fact_id == history[0].id
+        assert published.revision == 2
+        assert published.supporting_observation_ids == (late.observation_id,)
+        assert published.occurred_at == late.joined_at
+        assert published.stream_position == position + 1
+        await outbox.mark_as_published(published.event_id)
+        assert await outbox.get_next_pending() is None
+
+        assert await journal.latest_position("11") == position + 1
+        (revision,) = await journal.read_page(
+            "11", after=position, through=position + 1, limit=1
+        )
+        assert revision.event_id == published.event_id
+
+
+async def test_late_join_rollback_leaves_position_open_for_retry(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    inbox = await queue_request.get(Inbox)
+    handler = await queue_request.get(DirectoryObservationHandler)
+    reader = await queue_request.get(DirectoryPositionReader)
+    journal = await queue_request.get(MemberHistoryReader)
+    session = await queue_request.get(AsyncSession)
+    first = replace(member_observed, stream_position=1)
+    late = replace(member_update(first), joined_at=first.observed_at)
+    unchanged = replace(member_update(late), roles=first.roles)
+
+    await _deliver(queue_request, first)
+    await _deliver(queue_request, unchanged)
+
+    count = select(func.count()).select_from(OutboxMessageModel)
+    async with manager.transaction():
+        await inbox.add(late, subscription=InboxSubscription.COMMAND)
+        position = await journal.latest_position("11")
+        before = await session.scalar(count)
+        assert before is not None
+
+    async def fail(event: BaseIntegrationEvent) -> None:
+        await handler.handle(event)
+        raise RuntimeError("interrupted")
+
+    processor = InboxProcessor(
+        inbox, manager, fail, subscription=InboxSubscription.COMMAND
+    )
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await processor.process_next()
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 1
+        assert await journal.latest_position("11") == position
+        assert await session.scalar(count) == before
+        status = await session.scalar(
+            select(InboxMessageModel.status).where(
+                InboxMessageModel.event_id == late.event_id
+            )
+        )
+        assert status == MessageStatus.PENDING
+
+    retry = await queue_request.get(InboxProcessor)
+    assert await retry.process_next() == MessageStatus.PROCESSED
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 3
+        assert await journal.latest_position("11") == position + 1
+        assert await session.scalar(count) == before + 1
+
+
+@pytest.mark.parametrize("rejoined", [False, True])
+async def test_confirm_join_after_departure(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    rejoined: bool,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    store = await queue_request.get(EventStore)
+    reader = await queue_request.get(DirectoryPositionReader)
+    journal = await queue_request.get(MemberHistoryReader)
+    outbox = await queue_request.get(Outbox)
+    first = replace(member_observed, stream_position=1)
+    late = replace(
+        member_update(first),
+        joined_at=first.observed_at - timedelta(days=1),
+        member_profile=first.member_profile,
+        roles=first.roles,
+    )
+    matching = replace(member_update(late), joined_at=late.joined_at)
+    left = replace(member_update(matching), action="remove")
+
+    await _deliver(queue_request, first)
+    await _deliver(queue_request, left)
+
+    if rejoined:
+        returned = replace(
+            member_update(left),
+            action="add",
+            joined_at=left.observed_at + timedelta(seconds=1),
+            roles=ObservedMemberRoles(role_ids=("55",)),
+            member_profile=ObservedMemberProfile(
+                nickname=ObservedProfileText(value="Bob")
+            ),
+        )
+        await _deliver(queue_request, returned)
+
+    async with manager.transaction():
+        stream = await store.find_stream(
+            StreamKey(
+                aggregate_type=AggregateType.GUILD_MEMBER, guild_id="11", entity_id="22"
+            )
+        )
+        assert stream is not None
+        original = await store.load(stream)
+        current = GuildMemberAggregate.rehydrate(original)
+        position = await journal.latest_position("11")
+
+        while (pending := await outbox.get_next_pending()) is not None:
+            await outbox.mark_as_published(pending.event_id)
+
+    await _deliver(queue_request, late)
+    await _deliver(queue_request, replace(late, event_id=uuid4()))
+    await _deliver(
+        queue_request,
+        replace(member_update(late), joined_at=first.observed_at),
+        MessageStatus.FAILED,
+    )
+    await _deliver(queue_request, matching)
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == (5 if rejoined else 4)
+        updated = await store.load(stream)
+        assert updated[:-1] == original
+        correction = updated[-1]
+        assert isinstance(correction, MemberFactTimeConfirmedDomainEvent)
+        assert correction.membership_id == correction.fact_id == original[0].id
+        assert correction.occurred_at == late.joined_at
+
+        restored = GuildMemberAggregate.rehydrate(updated)
+        assert restored.membership_id == current.membership_id
+        assert restored.joined_at == current.joined_at
+        assert restored.last_observation == current.last_observation
+        assert restored.roles == current.roles
+        assert restored.profile == current.profile
+        assert restored.pull_events() == []
+
+        published = await outbox.get_next_pending()
+        assert isinstance(published, GuildMembershipRecordedIntegrationEvent)
+        assert published.fact_id == published.membership_id == original[0].id
+        assert published.action == "joined"
+        assert published.revision == 2
+        assert published.supporting_observation_ids == (late.observation_id,)
+        await outbox.mark_as_published(published.event_id)
+        assert await outbox.get_next_pending() is None
+
+        assert await journal.latest_position("11") == position + 1
+        (revision,) = await journal.read_page(
+            "11", after=position, through=position + 1, limit=1
+        )
+        assert revision.event_id == published.event_id
+
+
+async def test_requeue_missing_membership_transitions_preserves_original_facts(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    processor = await queue_request.get(InboxProcessor)
+    reader = await queue_request.get(DirectoryPositionReader)
+    journal = await queue_request.get(MemberHistoryReader)
+    first = replace(
+        member_observed,
+        stream_position=1,
+        joined_at=member_observed.observed_at,
+        roles=None,
+    )
+    left = replace(member_update(first), action="remove")
+    returned = replace(
+        member_update(left),
+        action="add",
+        joined_at=left.observed_at + timedelta(seconds=1),
+    )
+
+    await _deliver(queue_request, left, MessageStatus.FAILED)
+    await _deliver(queue_request, first)
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 1
+        assert await journal.latest_position("11") == 1
+
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    await _deliver(queue_request, returned)
+
+    for event in (left, returned):
+        await _deliver(queue_request, replace(event, event_id=uuid4()))
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 3
+        assert await journal.latest_position("11") == 3
+        facts = await journal.read_page("11", after=0, through=3, limit=3)
+        opening, departure, rejoin = facts
+
+        assert [fact.action for fact in facts] == ["joined", "left", "joined"]
+        assert len({fact.fact_id for fact in facts}) == 3
+        assert opening.membership_id == departure.membership_id != rejoin.membership_id
+        assert departure.occurred_at is None
+        assert rejoin.occurred_at == returned.joined_at
+
+        for fact, source in zip(facts, (first, left, returned), strict=True):
+            assert fact.revision == 1
+            assert fact.observation_id == source.observation_id
+            assert fact.observed_at == source.observed_at
+
+
+async def test_missing_exit_retries_only_after_the_gap_closes(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    processor = await queue_request.get(InboxProcessor)
+    reader = await queue_request.get(DirectoryPositionReader)
+    first = replace(member_observed, stream_position=1, roles=None)
+    left = replace(member_update(first), action="remove")
+    returned = replace(
+        member_update(left),
+        action="add",
+        joined_at=left.observed_at + timedelta(seconds=1),
+    )
+
+    await _deliver(queue_request, first)
+    await _deliver(queue_request, returned, MessageStatus.FAILED)
+    assert await processor.process_next() is None
+
+    await _deliver(
+        queue_request,
+        replace(member_update(first), guild_id="12", stream_position=1, action="add"),
+    )
+    assert await processor.process_next() is None
+
+    await _deliver(queue_request, left)
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() is None
+
+    async with manager.transaction():
+        assert await reader.applied_position("11") == 3

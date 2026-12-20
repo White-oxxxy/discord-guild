@@ -39,3 +39,14 @@ class ObservationIdentityConflictException(ObserveGuildMemberCommandHandlerExcep
     @property
     def message(self) -> str:
         return "Observation conflicts with the recorded membership"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class MissingMemberTransitionException(ObservationIdentityConflictException):
+    @property
+    def message(self) -> str:
+        return "A preceding membership transition is missing"

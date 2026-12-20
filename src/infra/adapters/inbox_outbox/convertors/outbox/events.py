@@ -5,7 +5,6 @@ from adaptix.conversion import (
     allow_unlinked_optional,
     impl_converter,
     link,
-    link_constant,
 )
 
 from src.application.dto.history import MemberRoleRevision, MembershipRevision
@@ -14,7 +13,7 @@ from src.application.event.role import GuildRoleSnapshot
 from src.application.ports.event_bus import PublishedEvent
 from src.domain.event.member import GuildMemberLeftDomainEvent
 from src.domain.event.role import GuildRoleDeletedDomainEvent
-from src.domain.values.member.base import MemberRoles
+from src.domain.values.member.base import MemberRoles, Source
 from src.domain.values.profile.base import UNSET
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
@@ -152,7 +151,13 @@ class DirectoryEventConvertor:
             ),
             link(P.occurred_at, P.left_at),
             link(P.created_at, P.accurate_at),
-            link_constant(P.end_reason, value="gateway"),
+            link(
+                P.observation,
+                P.end_reason,
+                coercer=lambda observation: "gateway"
+                if observation.source == Source.GATEWAY
+                else "reconciliation",
+            ),
             allow_unlinked_optional(P.ANY),
         ]
     )

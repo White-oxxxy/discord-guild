@@ -7,11 +7,13 @@ from src.application.command.coverage.observe_coverage.command import (
 )
 from src.application.command.coverage.observe_coverage.exception import (
     CoverageConflictException,
+    MissingCoverageVersionException,
 )
 from src.application.command.coverage.validator import validate_coverage
 from src.application.command.observation import ObservationHandler
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
 from src.domain.aggregates.coverage.exception import (
+    CoverageVersionConflictException,
     GuildHistoryCoverageAggregateException,
 )
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
@@ -60,6 +62,16 @@ class ObserveCoverageCommandHandler(ObservationHandler[ObserveCoverageCommand]):
 
             try:
                 coverage.observe(event)
+
+            except CoverageVersionConflictException as err:
+                checkpoint = coverage.checkpoint
+                previous = checkpoint.collector_version if checkpoint else None
+                incoming = command.checkpoint.collector_version
+
+                if incoming is not None and incoming > (previous or 0) + 1:
+                    raise MissingCoverageVersionException(version=incoming) from err
+
+                raise CoverageConflictException() from err
 
             except GuildHistoryCoverageAggregateException as err:
                 raise CoverageConflictException() from err
