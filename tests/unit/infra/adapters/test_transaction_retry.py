@@ -93,3 +93,34 @@ async def test_wrapped_serialization_failure_retries() -> None:
     await TransactionRetry().run(flush)
 
     assert attempts == 2
+
+
+async def test_partition_waits_for_same_key_and_releases_on_cancellation() -> None:
+    runner = TransactionRetry()
+    busy = asyncio.Event()
+    entered = asyncio.Event()
+    partition = ("member-history", "11")
+
+    async def hold() -> None:
+        busy.set()
+        await asyncio.Event().wait()
+
+    async def follow() -> None:
+        entered.set()
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        first = tasks.create_task(runner.run(hold, partition=partition))
+        await busy.wait()
+        tasks.create_task(runner.run(follow, partition=partition))
+
+        await asyncio.sleep(0)
+        assert not entered.is_set()
+
+        assert (
+            await runner.run(
+                AsyncMock(return_value=42), partition=("member-history", "22")
+            )
+            == 42
+        )
+        first.cancel()
+        await entered.wait()

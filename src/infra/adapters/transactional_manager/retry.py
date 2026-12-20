@@ -1,8 +1,10 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from random import uniform
+from weakref import WeakValueDictionary
 
 from sqlalchemy.exc import DBAPIError
 
@@ -24,14 +26,29 @@ class TransactionRetry:
         default_factory=TransactionRetrySettings
     )
 
-    async def run[T](self, operation: Callable[[], Awaitable[T]]) -> T:
+    _partitions: WeakValueDictionary[tuple[str, str], asyncio.Lock] = field(
+        default_factory=WeakValueDictionary, init=False, repr=False, compare=False
+    )
+
+    async def run[T](
+        self,
+        operation: Callable[[], Awaitable[T]],
+        *,
+        partition: tuple[str, str] | None = None,
+    ) -> T:
+        gate = (
+            self._partitions.setdefault(partition, asyncio.Lock())
+            if partition is not None
+            else nullcontext()
+        )
         settings = self._settings
         delay_ms = settings.initial_delay_ms
         attempt = 1
 
         while True:
             try:
-                return await operation()
+                async with gate:
+                    return await operation()
 
             except (DBAPIError, TransactionalManagerCommitException) as err:
                 error = err if isinstance(err, DBAPIError) else err.__cause__
