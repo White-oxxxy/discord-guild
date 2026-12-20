@@ -23,7 +23,12 @@ INTEGRATION_METADATA = frozenset(field.name for field in fields(BaseIntegrationE
 
 
 class IntegrationEventValidator:
-    def __init__(self, event_type_map: IntegrationEventTypeMap) -> None:
+    def __init__(
+        self,
+        event_type_map: IntegrationEventTypeMap,
+        history: HistoryEventValidator,
+    ) -> None:
+        self._history = history
         self._event_type_map = event_type_map
 
     def validate(
@@ -45,12 +50,11 @@ class IntegrationEventValidator:
 
         self.validate_payload(event)
 
-    @staticmethod
-    def validate_payload(event: BaseIntegrationEvent) -> None:
+    def validate_payload(self, event: BaseIntegrationEvent) -> None:
         if isinstance(event, GuildHistoryIntegrationEvent):
-            HistoryEventValidator.validate_fact(event)
+            self._history.validate_fact(event)
         elif isinstance(event, HistoryCoverageIntegrationEvent):
-            HistoryEventValidator.validate_coverage(event)
+            self._history.validate_coverage(event)
 
     def resolve(
         self,

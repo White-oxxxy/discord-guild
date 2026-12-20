@@ -15,6 +15,9 @@ from src.domain.factories.role import GuildRoleEventFactory
 from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.profile.base import DiscordProfile
 from src.infra.adapters.event_bus import EventBusAdapter
+from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
+    DirectoryEventConvertor,
+)
 from src.infra.adapters.inbox_outbox.exception.outbox import (
     OutboxMessageAlreadyExistException,
 )
@@ -50,7 +53,7 @@ async def test_publish_logs_outbox_result(
         profile=DiscordProfile(username="private"),
     )
     outbox = AsyncMock(spec=Outbox)
-    bus = EventBusAdapter(outbox)
+    bus = EventBusAdapter(outbox, DirectoryEventConvertor())
     error = OutboxMessageAlreadyExistException(event_id=uuid4())
 
     async def add(event: DiscordProfileSnapshotIntegrationEvent) -> None:
@@ -102,7 +105,7 @@ async def test_role_outbox_contract(
     outgoing: OutboxEventMapper,
 ) -> None:
     outbox = AsyncMock(spec=Outbox)
-    bus = EventBusAdapter(outbox)
+    bus = EventBusAdapter(outbox, DirectoryEventConvertor())
     first = role_observation(role_key, 1)
     details = RoleDetails(name="Mods", position=0, color=42, permissions=2**65)
     role.observe(GuildRoleEventFactory.from_observation(role, first, details))
@@ -156,7 +159,7 @@ async def test_history_outbox_preserves_publication_metadata(
     outgoing: OutboxEventMapper,
 ) -> None:
     outbox = AsyncMock(spec=Outbox)
-    bus = EventBusAdapter(outbox)
+    bus = EventBusAdapter(outbox, DirectoryEventConvertor())
     member = make_membership_revision()
     role = replace(
         make_role_revision(member),

@@ -43,6 +43,7 @@ from src.infra.projections.directory import DirectoryPositionProjection
     kw_only=True,
 )
 class DirectoryObservationHandler:
+    _metadata: ObservationValidator
     _inbox: Inbox
     _member: MemberObservedHandler
     _directory_sync: DirectorySyncObservedHandler
@@ -66,7 +67,7 @@ class DirectoryObservationHandler:
         if not isinstance(event, DirectoryObservation):
             raise InboxMessageRejectedException(event_id=event.event_id)
 
-        ObservationValidator.validate_metadata(event)
+        self._metadata.validate_metadata(event)
 
         if await self._positions.already_applied(event):
             return

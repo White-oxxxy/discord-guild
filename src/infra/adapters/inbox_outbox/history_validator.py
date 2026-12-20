@@ -13,8 +13,7 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
 
 
 class HistoryEventValidator:
-    @staticmethod
-    def validate_fact(event: GuildHistoryIntegrationEvent) -> None:
+    def validate_fact(self, event: GuildHistoryIntegrationEvent) -> None:
         if (
             event.revision < 1
             or event.aggregate_version < 1
@@ -28,8 +27,7 @@ class HistoryEventValidator:
         ):
             raise IntegrationEventConversionException(event_id=event.event_id)
 
-    @staticmethod
-    def validate_coverage(event: HistoryCoverageIntegrationEvent) -> None:
+    def validate_coverage(self, event: HistoryCoverageIntegrationEvent) -> None:
         if (
             type(event.aggregate_version) is not int
             or not 1 <= event.aggregate_version < 2**63

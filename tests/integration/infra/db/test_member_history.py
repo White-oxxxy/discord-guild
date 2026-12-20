@@ -27,7 +27,9 @@ from src.domain.values.member.base import MemberKey
 from src.domain.values.user import UserDiscordIdValue
 from src.infra.adapters.event_store.exception import InvalidSequencePageLimitException
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
-from src.infra.adapters.inbox_outbox.convertors.outbox.events import to_outbox_event
+from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
+    DirectoryEventConvertor,
+)
 from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
 from src.infra.db.models.event_store import (
     EventSequenceEntryModel,
@@ -48,6 +50,7 @@ async def test_sequence_replay_across_pages(
     queue_request: AsyncContainer,
     member_key: MemberKey,
 ) -> None:
+    convertor = await queue_request.get(DirectoryEventConvertor)
     session = await queue_request.get(AsyncSession)
     store = await queue_request.get(EventStore)
     reader = await queue_request.get(MemberHistoryReader)
@@ -76,8 +79,8 @@ async def test_sequence_replay_across_pages(
         )
         replay = await reader.read_page("11", after=0, through=3, limit=5)
         assert replay == expected
-        assert [to_outbox_event(r) for r in replay] == [
-            to_outbox_event(r) for r in expected
+        assert [convertor.to_outbox_event(r) for r in replay] == [
+            convertor.to_outbox_event(r) for r in expected
         ]
         assert await session.scalar(select(OutboxMessageModel)) is None
 

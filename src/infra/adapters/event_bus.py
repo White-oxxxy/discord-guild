@@ -3,7 +3,9 @@ from dataclasses import dataclass
 from typing import override
 
 from src.application.ports.event_bus import EventBus, PublishedEvent
-from src.infra.adapters.inbox_outbox.convertors.outbox.events import to_outbox_event
+from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
+    DirectoryEventConvertor,
+)
 from src.infra.adapters.inbox_outbox.exception.outbox import OutboxException
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.log.constants import LogType
@@ -15,14 +17,17 @@ logger = logging.getLogger(__name__)
 @dataclass
 class EventBusAdapter(EventBus):
     _outbox: Outbox
+    _convertor: DirectoryEventConvertor
 
     @override
     async def publish(self, event: PublishedEvent | tuple[PublishedEvent, ...]) -> None:
         if isinstance(event, tuple):
-            await self._outbox.add_many(tuple(to_outbox_event(item) for item in event))
+            await self._outbox.add_many(
+                tuple(self._convertor.to_outbox_event(item) for item in event)
+            )
             return
 
-        outbox_event = to_outbox_event(event)
+        outbox_event = self._convertor.to_outbox_event(event)
 
         with event_log_context(outbox_event, operation="event_bus.publish"):
             try:

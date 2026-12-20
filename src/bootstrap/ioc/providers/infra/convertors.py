@@ -13,14 +13,19 @@ from src.infra.adapters.inbox_outbox.convertors.inbox import (
 from src.infra.adapters.inbox_outbox.convertors.integration import (
     IntegrationEventMessageConvertor,
 )
+from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
+    DirectoryEventConvertor,
+)
 from src.infra.adapters.inbox_outbox.convertors.outbox.integration import (
     OutboxMessageIntegrationEventConvertor,
 )
+from src.infra.adapters.inbox_outbox.history_validator import HistoryEventValidator
 from src.infra.adapters.inbox_outbox.mappers import (
     InboxEventMapper,
     OutboxEventMapper,
 )
 from src.infra.adapters.inbox_outbox.validator import IntegrationEventValidator
+from src.infra.adapters.observations.base import ObservationValidator
 from src.infra.adapters.observations.coverage.convertor import (
     CoverageObservationConvertor,
 )
@@ -59,6 +64,9 @@ class ConvertorsProvider(Provider):
     def event_type_map(self) -> IntegrationEventTypeMap:
         return create_integration_event_type_map()
 
+    metadata_validator = provide(ObservationValidator, scope=Scope.APP)
+    history_validator = provide(HistoryEventValidator, scope=Scope.APP)
+    directory_event = provide(DirectoryEventConvertor, scope=Scope.APP)
     domain_event = provide(DomainEventIntegrationEventConvertor, scope=Scope.APP)
     integration_event_message = provide(
         IntegrationEventMessageConvertor,

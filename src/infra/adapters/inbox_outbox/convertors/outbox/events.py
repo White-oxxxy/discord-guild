@@ -196,26 +196,25 @@ class DirectoryEventConvertor:
         event: GuildRoleDeletedDomainEvent,
     ) -> GuildRoleDeletedIntegrationEvent: ...
 
+    def to_outbox_event(self, event: PublishedEvent) -> BaseIntegrationEvent:
+        match event:
+            case MembershipRevision():
+                return self.from_membership_revision(event)
 
-def to_outbox_event(event: PublishedEvent) -> BaseIntegrationEvent:
-    match event:
-        case MembershipRevision():
-            return DirectoryEventConvertor.from_membership_revision(event)
+            case MemberRoleRevision():
+                return self.from_role_revision(event)
 
-        case MemberRoleRevision():
-            return DirectoryEventConvertor.from_role_revision(event)
+            case DiscordProfileSnapshot():
+                return self.from_profile(event)
 
-        case DiscordProfileSnapshot():
-            return DirectoryEventConvertor.from_profile(event)
+            case GuildMemberSnapshot():
+                return self.from_member(event)
 
-        case GuildMemberSnapshot():
-            return DirectoryEventConvertor.from_member(event)
+            case GuildMemberLeftDomainEvent():
+                return self.from_departure(event)
 
-        case GuildMemberLeftDomainEvent():
-            return DirectoryEventConvertor.from_departure(event)
+            case GuildRoleSnapshot():
+                return self.from_role(event)
 
-        case GuildRoleSnapshot():
-            return DirectoryEventConvertor.from_role(event)
-
-        case GuildRoleDeletedDomainEvent():
-            return DirectoryEventConvertor.from_role_deletion(event)
+            case GuildRoleDeletedDomainEvent():
+                return self.from_role_deletion(event)
