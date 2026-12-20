@@ -39,6 +39,7 @@ class GuildMemberAggregate(HistoryAggregate):
     last_observation: MemberObservation | None = field(default=None, init=False)
     joined_at: datetime | None = field(default=None, init=False)
     opened_at: datetime | None = field(default=None, init=False)
+    opened_position: int | None = field(default=None, init=False)
 
     def observe(
         self,
@@ -65,11 +66,13 @@ class GuildMemberAggregate(HistoryAggregate):
             case GuildMemberOpeningDomainEvent():
                 self.membership_id = event.membership_id
                 self.opened_at = event.observation.observed_at
+                self.opened_position = event.observation.position
                 self.joined_at = event.occurred_at
 
             case GuildMemberLeftDomainEvent():
                 self.membership_id = None
                 self.opened_at = self.joined_at = None
+                self.opened_position = None
                 self.roles = None
                 self.profile = None
                 self._profile_versions.clear()
@@ -104,4 +107,9 @@ class GuildMemberAggregate(HistoryAggregate):
                 raise InvalidMemberEventException()
 
         self.key = event.observation.key
-        self.last_observation = event.observation
+
+        if (
+            self.last_observation is None
+            or event.observation.position > self.last_observation.position
+        ):
+            self.last_observation = event.observation

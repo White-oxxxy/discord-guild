@@ -61,6 +61,16 @@ class MemberHistoryValidator:
         member: GuildMemberAggregate,
         event: GuildMemberDomainEvent,
     ) -> None:
+        last = member.last_observation
+
+        if (
+            isinstance(event, MemberFactTimeConfirmedDomainEvent)
+            and last is not None
+            and event.observation.position < last.position
+        ):
+            MemberHistoryValidator.validate_late_join(member, event)
+            return
+
         MemberHistoryValidator.validate_observation(member, event.observation)
 
         if isinstance(event, MemberFactTimeConfirmedDomainEvent):
@@ -111,6 +121,35 @@ class MemberHistoryValidator:
 
             case _:
                 raise InvalidMemberEventException()
+
+    @staticmethod
+    def validate_late_join(
+        member: GuildMemberAggregate,
+        event: MemberFactTimeConfirmedDomainEvent,
+    ) -> None:
+        evidence = event.observation
+        last = member.last_observation
+
+        if evidence.key != member.key:
+            raise MemberStreamMismatchException()
+
+        if (
+            last is None
+            or evidence.observation_id == last.observation_id
+            or member.opened_position is None
+            or evidence.position <= member.opened_position
+        ):
+            raise MemberObservationConflictException()
+
+        if (
+            event.fact_id != member.membership_id
+            or event.membership_id != member.membership_id
+            or member.joined_at is not None
+            or member.opened_at is None
+            or event.occurred_at > member.opened_at
+            or event.revision != 2
+        ):
+            raise InvalidFactRevisionException()
 
     @staticmethod
     def validate_role(

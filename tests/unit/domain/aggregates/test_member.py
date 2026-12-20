@@ -95,6 +95,96 @@ def test_discovery_is_not_a_live_join(
         )
 
 
+def test_late_join_time_preserves_newer_role_and_position(
+    member_key: MemberKey,
+    member: GuildMemberAggregate,
+) -> None:
+    first = observation(member_key, 1)
+    late = observation(member_key, 2)
+    latest = observation(member_key, 3)
+
+    for evidence, assigned in ((first, roles()), (latest, roles("33"))):
+        for event in MemberEventFactory.from_observation(
+            member,
+            evidence,
+            joined=False,
+            roles=assigned,
+        ):
+            member.observe(event)
+
+    history = member.pull_events()
+    opening = history[0]
+    assert isinstance(opening, GuildMemberDiscoveredDomainEvent)
+
+    joined_at = first.observed_at - timedelta(days=1)
+    correction = MemberEventFactory.confirmation(member, fact(opening), late, joined_at)
+    assert correction is not None
+
+    member.observe(correction)
+    assert member.pull_events() == [correction]
+    assert correction.fact_id == opening.id
+    assert correction.revision == 2
+    assert correction.observation == late
+    assert opening.occurred_at is None
+
+    history.append(correction)
+    MemberHistoryValidator.validate_references(history)
+    restored = GuildMemberAggregate.rehydrate(history)
+
+    for aggregate in (member, restored):
+        assert aggregate.membership_id == opening.id
+        assert aggregate.joined_at == joined_at
+        assert aggregate.last_observation == latest
+        assert aggregate.roles == roles("33")
+        assert aggregate.pull_events() == []
+
+
+def test_late_join_time_requires_matching_period_and_evidence(
+    member_key: MemberKey,
+    member: GuildMemberAggregate,
+) -> None:
+    first = observation(member_key, 2)
+    latest = observation(member_key, 4)
+    opening = MemberEventFactory.opening(member.id, first, joined=False, joined_at=None)
+    member.observe(opening)
+    member.observe(
+        EmptyRolesDiscoveredDomainEvent(
+            aggregate_id=member.id,
+            observation=latest,
+            membership_id=opening.id,
+        )
+    )
+    member.pull_events()
+
+    evidence = observation(member_key, 3)
+    correction = MemberEventFactory.confirmation(
+        member, fact(opening), evidence, first.observed_at
+    )
+    assert correction is not None
+
+    for invalid in (
+        replace(correction, fact_id=uuid4()),
+        replace(correction, membership_id=uuid4()),
+        replace(correction, occurred_at=evidence.observed_at),
+        replace(correction, revision=3),
+    ):
+        with pytest.raises(InvalidFactRevisionException):
+            member.observe(invalid)
+
+    for invalid_observation in (
+        observation(member_key, 1),
+        observation(member_key, 2),
+        observation(member_key, 4),
+        replace(evidence, observation_id=latest.observation_id),
+    ):
+        with pytest.raises(MemberObservationConflictException):
+            member.observe(replace(correction, observation=invalid_observation))
+
+    assert member.last_observation == latest
+    assert member.joined_at is None
+    assert member.pull_events() == []
+
+
 def test_unknown_then_empty_then_repeated_role_changes(
     member_key: MemberKey,
     member: GuildMemberAggregate,
