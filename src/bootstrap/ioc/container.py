@@ -8,6 +8,7 @@ from src.bootstrap.ioc.providers.infra.database import DatabaseProvider
 from src.bootstrap.ioc.providers.infra.db_convertors import DatabaseConvertorsProvider
 from src.bootstrap.ioc.providers.infra.event_bus import EventBusProvider
 from src.bootstrap.ioc.providers.infra.event_store import EventStoreProvider
+from src.bootstrap.ioc.providers.infra.history import HistoryProvider
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxOutboxProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
 from src.bootstrap.ioc.providers.infra.transactional_manager import (
@@ -28,6 +29,7 @@ def create_container(
         DatabaseConvertorsProvider(),
         TransactionalManagerProvider(),
         EventStoreProvider(),
+        HistoryProvider(),
         ReadersProvider(),
         InboxOutboxProvider(),
         *overrides,

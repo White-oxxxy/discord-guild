@@ -64,7 +64,7 @@ async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
         tables = await connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema = 'public' "
-            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles', 'member_audit_evidence', 'directory_progress', 'directory_observations')"
+            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'outbox', 'active_member_roles', 'member_audit_evidence', 'directory_progress', 'directory_observations', 'history_positions')"
         )
 
         assert tables.all() == []

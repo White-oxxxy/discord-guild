@@ -242,6 +242,12 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 
 Публикация `guild.history.coverage_changed` требует отдельного счётчика ревизий журнала Guild.
 
+### Позиции исходящего журнала Guild
+
+[Ревизия 0006](src/infra/db/migrations/versions/0006_history_positions.py) создаёт пустую таблицу `history_positions`. Для сервера без записей верхняя позиция равна нулю. [HistoryPositionAllocator](src/application/ports/history_position_allocator.py) выдаёт диапазон с единицы. Например, два вызова с количеством 3 и 2 для одного сервера вернут `range(1, 4)` и `range(4, 6)`. Входящие позиции Collector учитываются отдельно.
+
+[Адаптер](src/infra/adapters/history/position_allocator.py) использует текущую сессию. При откате транзакции диапазон освобождается. Повторный вызов после фиксации выделяет новый диапазон, поэтому при повторной публикации нужно брать сохранённую позицию ревизии. Обработчики пока не выделяют позиции. Миграция не нумерует старые события Event Store.
+
 ## Разработка
 
 Нужны uv, CPython 3.15.1 и just. Модульные тесты работают без Docker. Интеграционные тесты запускают временный узел через Testcontainers. Чтобы использовать готовую тестовую БД, задайте `TEST_COCKROACH_URL` со схемой `cockroachdb+asyncpg://`.
