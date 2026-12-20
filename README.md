@@ -273,10 +273,13 @@ CONFIG_PATH=config/docker.toml uv run --locked python -m src.main
 ```sh
 uv python install 3.15.1
 uv sync --locked --managed-python --python 3.15.1
-just unit
-just integration
-just test
+just feature
+just feature tests/integration/infra/inbox_outbox/test_member_recovery.py
 ```
+
+Для обычной фичи `just feature` запускает все модульные тесты без сбора покрытия. Добавьте через пробел файлы, каталоги или идентификаторы pytest для затронутых интеграционных сценариев. Например, для проверки одного сценария вместе с модульными тестами выполните `just feature tests/integration/infra/inbox_outbox/test_directory_positions.py::test_restore_missing_coverage_version_from_inbox`.
+
+`just unit` запускает модульные проверки, `just integration` — интеграционные. Для полной проверки с покрытием перед слиянием используйте `just test`. Эти команды исключают нагрузочные модули из сбора тестов.
 
 ### Нагрузочные проверки
 
@@ -292,4 +295,4 @@ just test
 
 [Массовое удаление роли](tests/integration/infra/inbox_outbox/test_role_load.py) измеряет один вызов InboxProcessor для 10, 50 и 100 активных назначений. Подготовка участников и проверки после фиксации исключены из замера. Счётчик `statements` учитывает вызовы SQLAlchemy перед выполнением SQL, включая повторные попытки. Тест проверяет закрытие назначений, ревизии и число сообщений Outbox. Доставка в Kafka в замер не входит.
 
-[Конкурентная выборка Inbox](tests/integration/infra/inbox_outbox/test_inbox_load.py) запускает 10, 50 и 100 обработчиков для двух серверов. Все транзакции остаются открытыми до завершения выборки. Проверка сверяет идентификаторы первых команд каждого сервера, затем откатывает транзакции. Для `just load` временный узел получает 1 ГиБ SQL-памяти. У обычных интеграционных тестов лимит остаётся 128 МиБ.
+[Конкурентная выборка Inbox](tests/integration/infra/inbox_outbox/test_inbox_load.py) запускает 10, 50 и 100 обработчиков для двух серверов. Все транзакции остаются открытыми до завершения выборки. Проверка сверяет идентификаторы первых команд каждого сервера, затем откатывает транзакции. Для `just load` временный узел получает 1 ГиБ SQL-памяти. У обычных интеграционных тестов лимит составляет 256 МиБ.

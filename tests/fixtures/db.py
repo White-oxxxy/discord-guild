@@ -34,7 +34,7 @@ def cockroach_url() -> Iterator[str]:
 
         return
 
-    sql_memory = "1GiB" if os.getenv("GUILD_LOAD_TESTS") == "1" else "128MiB"
+    sql_memory = "1GiB" if os.getenv("GUILD_LOAD_TESTS") == "1" else "256MiB"
     database = (
         DockerContainer("cockroachdb/cockroach:v25.4.3")
         .with_command(

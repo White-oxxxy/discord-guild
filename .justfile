@@ -39,13 +39,17 @@ run-logs-docker:
     {{ compose }} -f docker_compose/app.yaml run --build --rm -T app
 
 test:
-    uv run --locked pytest --cov=src
+    uv run --locked pytest --cov=src --ignore-glob='*_load.py'
+
+[positional-arguments]
+feature *targets:
+    GUILD_LOAD_TESTS=0 uv run --locked pytest -q --ignore-glob='*_load.py' tests/unit "$@"
 
 unit:
     uv run --locked pytest tests/unit
 
 integration:
-    uv run --locked pytest tests/integration
+    uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 
 load:
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/infra/db/test_event_store_load.py tests/integration/infra/inbox_outbox/test_role_load.py tests/integration/infra/inbox_outbox/test_inbox_load.py
