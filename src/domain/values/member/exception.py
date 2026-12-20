@@ -71,3 +71,25 @@ class InvalidAuditEntryException(GuildMemberValueException):
     @property
     def message(self) -> str:
         return "Invalid member audit entry"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidRevisionProposalException(GuildMemberValueException):
+    @property
+    def message(self) -> str:
+        return "Invalid member history revision proposal"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidJoinEvidenceException(GuildMemberValueException):
+    @property
+    def message(self) -> str:
+        return "Invalid evidence of member join time"

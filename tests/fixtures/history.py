@@ -8,6 +8,8 @@ from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.profile.base import DiscordProfileAggregate
 from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.coverage import GuildHistoryCoverageChangedDomainEvent
+from src.domain.policies.member_evidence import MemberEvidencePolicy
+from src.domain.validators.member_reconciliation import MemberReconciliationValidator
 from src.domain.values.coverage.base import (
     CoverageKey,
     GapInterval,
@@ -98,3 +100,8 @@ def role_key() -> RoleKey:
 @pytest.fixture
 def role() -> GuildRoleAggregate:
     return GuildRoleAggregate(id=GuildRoleAggregate.new_stream_id())
+
+
+@pytest.fixture
+def evidence_policy() -> MemberEvidencePolicy:
+    return MemberEvidencePolicy(_validator=MemberReconciliationValidator())
