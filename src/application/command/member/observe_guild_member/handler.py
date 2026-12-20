@@ -2,6 +2,7 @@ import logging
 from dataclasses import dataclass
 from typing import override
 
+from src.application.command.member.late import validate_late_member
 from src.application.command.member.observe_guild_member.command import (
     ObserveGuildMemberCommand,
 )
@@ -12,6 +13,9 @@ from src.application.command.member.snapshots import SnapshotFactory
 from src.application.command.member.validator import validate_member
 from src.application.command.observation import ObservationHandler
 from src.application.ports.event_bus import EventBus
+from src.application.ports.readers.directory_position.reader import (
+    DirectoryPositionReader,
+)
 from src.application.ports.readers.member_role.reader import MemberRoleReader
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.member.exception import (
@@ -77,6 +81,7 @@ def _opening_fact(
 class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberCommand]):
     _event_bus: EventBus
     _member_roles: MemberRoleReader
+    _positions: DirectoryPositionReader
 
     @override
     async def handle(self, command: ObserveGuildMemberCommand) -> None:
@@ -97,6 +102,18 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
                 return
 
             member, history = loaded
+            latest = await self._positions.latest_member_position(
+                command.guild_id, command.user_id
+            )
+
+            if member.last_observation is not None:
+                latest = max(latest, member.last_observation.position)
+
+            if command.stream_position < latest:
+                await validate_late_member(command, history, self._event_store)
+                context.unchanged = True
+                return
+
             observation = MemberObservation(
                 key=MemberKey(
                     guild_id=GuildDiscordIdValue(command.guild_id),

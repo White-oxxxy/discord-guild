@@ -69,7 +69,10 @@ async def test_invalid_observation(
     store = AsyncMock(spec=EventStore)
     bus = AsyncMock(spec=EventBus)
     handler = ObserveGuildMemberCommandHandler(
-        _event_store=store, _member_roles=AsyncMock(), _event_bus=bus
+        _event_store=store,
+        _member_roles=AsyncMock(),
+        _positions=AsyncMock(),
+        _event_bus=bus,
     )
     invalid = replace(command, **{name: value})
 

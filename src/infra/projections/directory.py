@@ -79,21 +79,6 @@ class DirectoryPositionProjection:
         receipt = DirectoryObservationModel
         position = Decimal(event.stream_position)
 
-        if entity_id is not None:
-            later = (
-                select(receipt.stream_position)
-                .where(
-                    receipt.guild_id == event.guild_id,
-                    receipt.event_type == event.event_type,
-                    receipt.entity_id == entity_id,
-                    receipt.stream_position > position,
-                )
-                .exists()
-            )
-
-            if await self._session.scalar(select(later)):
-                raise InboxMessageRejectedException(event_id=event.event_id)
-
         statement = (
             insert(receipt)
             .values(
