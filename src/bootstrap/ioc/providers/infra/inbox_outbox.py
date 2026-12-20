@@ -17,6 +17,7 @@ from src.infra.adapters.observations.member_audit.handler import (
     MemberAuditObservedHandler,
 )
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.projections.directory import DirectoryPositionProjection
 
 
@@ -37,7 +38,12 @@ class InboxOutboxProvider(Provider):
         inbox: Inbox,
         manager: TransactionalManager,
         handler: DirectoryObservationHandler,
+        retry: TransactionRetry,
     ) -> InboxProcessor:
         return InboxProcessor(
-            inbox, manager, handler.handle, subscription=InboxSubscription.COMMAND
+            inbox,
+            manager,
+            handler.handle,
+            subscription=InboxSubscription.COMMAND,
+            _retry=retry,
         )

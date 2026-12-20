@@ -16,6 +16,7 @@ from src.infra.adapters.log.events import event_log_context
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +27,12 @@ class InboxProcessor:
     _transactional_manager: TransactionalManager
     _handle: Callable[[BaseIntegrationEvent], Awaitable[None]]
     subscription: InboxSubscription = field(kw_only=True)
+    _retry: TransactionRetry = field(default_factory=TransactionRetry, kw_only=True)
 
     async def process_next(self) -> MessageStatus | None:
+        return await self._retry.run(self._process_next)
+
+    async def _process_next(self) -> MessageStatus | None:
         async with self._transactional_manager.transaction():
             event = await self._inbox.get_next_pending(subscription=self.subscription)
 
