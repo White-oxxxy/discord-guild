@@ -6,6 +6,7 @@ from uuid import uuid4
 import pytest
 from dishka import AsyncContainer
 
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member_audit.observe_guild_member_audit.handler import (
     ObserveGuildMemberAuditCommandHandler,
 )
@@ -33,7 +34,9 @@ async def test_invalid_audit_rejected_before_loading_history(
     store = AsyncMock(spec=EventStore)
     handler = MemberAuditObservedHandler(
         _factory=await container.get(MemberAuditCommandFactory),
-        _observe=ObserveGuildMemberAuditCommandHandler(_event_store=store),
+        _observe=ObserveGuildMemberAuditCommandHandler(
+            _observations=MemberObservationFactory(), _event_store=store
+        ),
     )
 
     for event in (

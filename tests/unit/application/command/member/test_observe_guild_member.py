@@ -6,6 +6,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from src.application.command.member.late import LateMemberResolver
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member.observe_guild_member.command import (
     ObserveGuildMemberCommand,
 )
@@ -16,7 +18,7 @@ from src.application.command.member.observe_guild_member.exception import (
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
 )
-from src.application.command.member.validator import validate_member
+from src.application.command.member.validator import MemberCommandValidator
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event_store.base import EventStore
@@ -75,9 +77,13 @@ async def test_invalid_observation(
     store = AsyncMock(spec=EventStore)
     bus = AsyncMock(spec=EventBus)
     handler = ObserveGuildMemberCommandHandler(
+        _observations=MemberObservationFactory(),
         _event_store=store,
         _member_roles=AsyncMock(),
         _positions=AsyncMock(),
+        _validator=MemberCommandValidator(),
+        _late=AsyncMock(),
+        _recovery=AsyncMock(),
         _event_bus=bus,
     )
     invalid = replace(command, **{name: value})
@@ -123,9 +129,17 @@ async def test_conflicting_snapshot_cannot_confirm_join_time(
     positions.latest_member_position.return_value = 3
     bus = AsyncMock(spec=EventBus)
     handler = ObserveGuildMemberCommandHandler(
+        _observations=MemberObservationFactory(),
         _event_store=store,
         _member_roles=AsyncMock(),
         _positions=positions,
+        _validator=MemberCommandValidator(),
+        _late=LateMemberResolver(
+            _validator=MemberCommandValidator(),
+            _event_store=store,
+            _positions=positions,
+        ),
+        _recovery=AsyncMock(),
         _event_bus=bus,
     )
     snapshot = replace(
@@ -156,10 +170,11 @@ def test_snapshot_requires_sync(command: ObserveGuildMemberCommand) -> None:
         delivery="import",
     )
 
-    validate_member(snapshot)
+    validator = MemberCommandValidator()
+    validator.validate(snapshot)
 
     assert snapshot.stream_position == 2**40
 
     for sync_id in (None, UUID(int=0)):
         with pytest.raises(InvalidObservationException):
-            validate_member(replace(snapshot, sync_id=sync_id))
+            validator.validate(replace(snapshot, sync_id=sync_id))

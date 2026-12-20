@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from itertools import batched
 
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member.snapshots import SnapshotFactory
 from src.application.ports.event_bus import EventBus, PublishedEvent
 from src.application.ports.readers.member_role.reader import MemberRoleReader
@@ -10,7 +11,6 @@ from src.domain.event.member import MemberRoleDeletedDomainEvent
 from src.domain.event.role import GuildRoleDeletedDomainEvent
 from src.domain.event_store.base import MEMBER_HISTORY, EventStore, StreamAppend
 from src.domain.event_store.exception import CorruptedStreamException
-from src.domain.values.member.base import MemberObservation
 
 
 @dataclass(
@@ -21,6 +21,7 @@ class RoleAssignmentCloser:
     _member_roles: MemberRoleReader
     _event_store: EventStore
     _event_bus: EventBus
+    _observations: MemberObservationFactory
 
     async def close(self, deletion: GuildRoleDeletedDomainEvent) -> None:
         origin = deletion.observation
@@ -45,14 +46,7 @@ class RoleAssignmentCloser:
                 ):
                     raise CorruptedStreamException()
 
-                observation = MemberObservation(
-                    key=member.key,
-                    observation_id=origin.observation_id,
-                    position=origin.stream_position,
-                    source=origin.source,
-                    delivery=origin.delivery,
-                    observed_at=origin.observed_at,
-                )
+                observation = self._observations.from_role(member.key, origin)
                 event = MemberRoleDeletedDomainEvent(
                     aggregate_id=member.id,
                     membership_id=member.membership_id,

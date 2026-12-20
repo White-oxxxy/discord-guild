@@ -2,6 +2,7 @@ import logging
 from dataclasses import dataclass
 from typing import override
 
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member_audit.observe_guild_member_audit.command import (
     ObserveGuildMemberAuditCommand,
 )
@@ -16,9 +17,6 @@ from src.domain.aggregates.member_audit.exception import (
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event_store.base import AggregateType, StreamKey
-from src.domain.values.guild import GuildDiscordIdValue
-from src.domain.values.member.base import Delivery, MemberKey, MemberObservation, Source
-from src.domain.values.user import UserDiscordIdValue
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +28,8 @@ logger = logging.getLogger(__name__)
 class ObserveGuildMemberAuditCommandHandler(
     ObservationHandler[ObserveGuildMemberAuditCommand]
 ):
+    _observations: MemberObservationFactory
+
     @override
     async def handle(self, command: ObserveGuildMemberAuditCommand) -> None:
         context = self._log_context(logger, command, user_discord_id=command.user_id)
@@ -50,17 +50,7 @@ class ObserveGuildMemberAuditCommandHandler(
                 else GuildMemberAuditAggregate(id=aggregate_id)
             )
 
-            observation = MemberObservation(
-                key=MemberKey(
-                    guild_id=GuildDiscordIdValue(command.guild_id),
-                    user_id=UserDiscordIdValue(command.user_id),
-                ),
-                observation_id=command.observation_id,
-                position=command.stream_position,
-                observed_at=command.observed_at,
-                source=Source.AUDIT,
-                delivery=Delivery(command.delivery),
-            )
+            observation = self._observations.from_command(command)
             event = GuildMemberAuditObservedDomainEvent(
                 aggregate_id=audit.id,
                 observation=observation,

@@ -3,7 +3,8 @@ from dataclasses import dataclass
 from typing import override
 
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
-from src.application.command.member.late import resolve_late_member
+from src.application.command.member.late import LateMemberResolver
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member.observe_guild_member.command import (
     ObserveGuildMemberCommand,
 )
@@ -11,12 +12,9 @@ from src.application.command.member.observe_guild_member.exception import (
     MissingMemberTransitionException,
     ObservationIdentityConflictException,
 )
-from src.application.command.member.reconciliation import (
-    needs_predecessor,
-    recover_departure,
-)
+from src.application.command.member.reconciliation import MemberTransitionRecovery
 from src.application.command.member.snapshots import SnapshotFactory
-from src.application.command.member.validator import validate_member
+from src.application.command.member.validator import MemberCommandValidator
 from src.application.command.observation import ObservationHandler
 from src.application.ports.event_bus import EventBus
 from src.application.ports.readers.directory_position.reader import (
@@ -39,22 +37,17 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
+    MembershipCorrectedDomainEvent,
 )
 from src.domain.event_store.base import MEMBER_HISTORY, AggregateType, StreamKey
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.profile import DiscordProfileEventFactory
 from src.domain.values.entity import EntityIdValue
-from src.domain.values.guild import GuildDiscordIdValue
 from src.domain.values.member.base import (
-    Delivery,
-    MemberKey,
     MemberObservation,
     MemberRoles,
-    Source,
 )
-from src.domain.values.profile.base import ProfileObservation
 from src.domain.values.role import RoleDiscordIdValue
-from src.domain.values.user import UserDiscordIdValue
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +63,10 @@ def _opening_fact(
 
     for event in reversed(history):
         if (
-            isinstance(event, MemberFactTimeConfirmedDomainEvent)
+            isinstance(
+                event,
+                (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
+            )
             and event.fact_id == member.membership_id
             and latest is None
         ):
@@ -98,15 +94,19 @@ def _opening_fact(
 )
 class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberCommand]):
     _event_bus: EventBus
+    _observations: MemberObservationFactory
     _member_roles: MemberRoleReader
     _positions: DirectoryPositionReader
+    _validator: MemberCommandValidator
+    _late: LateMemberResolver
+    _recovery: MemberTransitionRecovery
 
     @override
     async def handle(self, command: ObserveGuildMemberCommand) -> None:
         context = self._log_context(logger, command, user_discord_id=command.user_id)
 
         with context:
-            validate_member(command)
+            self._validator.validate(command)
 
             key = StreamKey(
                 aggregate_type=AggregateType.GUILD_MEMBER,
@@ -131,25 +131,13 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             historical = None
 
             if command.stream_position < latest:
-                historical = await resolve_late_member(
-                    command, history, self._event_store, self._positions
-                )
+                historical = await self._late.resolve(command, history)
 
                 if historical is None:
                     context.unchanged = True
                     return
 
-            observation = MemberObservation(
-                key=MemberKey(
-                    guild_id=GuildDiscordIdValue(command.guild_id),
-                    user_id=UserDiscordIdValue(command.user_id),
-                ),
-                observation_id=command.observation_id,
-                position=command.stream_position,
-                observed_at=command.observed_at,
-                source=Source(command.source),
-                delivery=Delivery(command.delivery),
-            )
+            observation = self._observations.from_command(command)
 
             try:
                 if historical is not None:
@@ -161,11 +149,9 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
                         opening_fact=_opening_fact(historical, history),
                     )
                 else:
-                    departures = await recover_departure(
+                    departures = await self._recovery.recover_departure(
                         command,
                         member,
-                        self._positions,
-                        self._event_store,
                         latest_member,
                     )
 
@@ -178,11 +164,10 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
                     member.observe(event)
 
             except MembershipConflictException as err:
-                if historical is None and needs_predecessor(command, member):
-                    through = await self._positions.applied_position(command.guild_id)
-
-                    if command.stream_position > through + 1:
-                        raise MissingMemberTransitionException() from err
+                if historical is None and await self._recovery.has_missing_predecessor(
+                    command, member
+                ):
+                    raise MissingMemberTransitionException() from err
 
                 raise ObservationIdentityConflictException() from err
 
@@ -293,13 +278,7 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         profile, _ = loaded
         event = DiscordProfileEventFactory.from_observation(
             profile,
-            ProfileObservation(
-                user_id=observation.key.user_id,
-                observation_id=observation.observation_id,
-                source=observation.source,
-                delivery=observation.delivery,
-                observed_at=observation.observed_at,
-            ),
+            self._observations.to_profile(observation),
             command.discord_profile,
             occurred_at=command.discord_profile_occurred_at,
         )

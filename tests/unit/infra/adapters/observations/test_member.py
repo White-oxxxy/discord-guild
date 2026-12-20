@@ -6,9 +6,11 @@ from uuid import UUID, uuid4
 import pytest
 from dishka import AsyncContainer
 
+from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
 )
+from src.application.command.member.validator import MemberCommandValidator
 from src.domain.values.profile.base import UNSET, DiscordProfile, MemberProfile
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageRejectedException,
@@ -72,15 +74,20 @@ async def test_reject_invalid_observation(
     handler = MemberObservedHandler(
         _factory=factory,
         _observe=ObserveGuildMemberCommandHandler(
+            _observations=MemberObservationFactory(),
             _event_store=store,
             _member_roles=AsyncMock(),
             _positions=AsyncMock(),
+            _validator=MemberCommandValidator(),
+            _late=AsyncMock(),
+            _recovery=AsyncMock(),
             _event_bus=AsyncMock(),
         ),
     )
 
     for event in (
         replace(member_observed, event_id=UUID(int=0)),
+        replace(member_observed, event_version=True),
         replace(
             member_observed,
             accurate_at=member_observed.accurate_at.replace(tzinfo=None),
