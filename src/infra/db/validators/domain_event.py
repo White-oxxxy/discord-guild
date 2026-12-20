@@ -11,8 +11,11 @@ from src.domain.event.member import (
     GuildMemberFactDomainEvent,
     GuildMemberOpeningDomainEvent,
     GuildMemberProfileChangedDomainEvent,
+    MemberFactCorrectedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleDomainEvent,
+    MemberRoleEndingTimeConfirmedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
@@ -69,12 +72,20 @@ class DomainEventModelValidator:
             if isinstance(event, GuildMemberDomainEvent):
                 require_uuid(event.membership_id)
 
-            if isinstance(event, MemberFactTimeConfirmedDomainEvent):
+            if isinstance(event, MemberRoleEndingTimeConfirmedDomainEvent):
+                require_uuid(event.departure_fact_id)
+
+            if isinstance(event, MemberFactRevisionDomainEvent):
                 require_uuid(event.fact_id)
                 require_position(event.revision, minimum=2)
-                require_utc(event.occurred_at)
 
-            elif (
+                if event.revision >= 2**32:
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(
+                event,
+                (MemberFactTimeConfirmedDomainEvent, MemberFactCorrectedDomainEvent),
+            ) or (
                 isinstance(
                     event,
                     (

@@ -7,7 +7,7 @@ from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
-    MemberFactTimeConfirmedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleRemovedDomainEvent,
 )
@@ -39,7 +39,7 @@ class MemberAuditProjection:
                     GuildMemberLeftDomainEvent,
                     MemberRoleAssignedDomainEvent,
                     MemberRoleRemovedDomainEvent,
-                    MemberFactTimeConfirmedDomainEvent,
+                    MemberFactRevisionDomainEvent,
                 ),
             ):
                 break

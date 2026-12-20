@@ -18,6 +18,9 @@ from src.domain.event.member import (
     GuildMemberProfileChangedDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
+    MemberRoleEndingTimeConfirmedDomainEvent,
+    MemberRoleRetractedDomainEvent,
+    MembershipCorrectedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.event.profile import DiscordProfileChangedDomainEvent
@@ -368,6 +371,38 @@ def test_directory_sync_key_and_invalid_stored_position(
 
     model = event_models.to_orm(event)
     model.payload["observation"]["stream_position"] = 2**64
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize(
+    ("event_type", "field", "value"),
+    [
+        (MembershipCorrectedDomainEvent, "revision", 2**32),
+        (MembershipCorrectedDomainEvent, "occurred_at", None),
+        (MembershipCorrectedDomainEvent, "occurred_at", "2026-01-01T10:00:00+03:00"),
+        (MemberRoleRetractedDomainEvent, "fact_id", str(UUID(int=0))),
+        (
+            MemberRoleEndingTimeConfirmedDomainEvent,
+            "departure_fact_id",
+            str(UUID(int=0)),
+        ),
+        (MemberRoleEndingTimeConfirmedDomainEvent, "departure_fact_id", None),
+        (MemberRoleEndingTimeConfirmedDomainEvent, "departure_fact_id", "invalid"),
+        (MemberRoleEndingTimeConfirmedDomainEvent, "occurred_at", None),
+        (MemberRoleRetractedDomainEvent, "revision", 1),
+        (MemberRoleRetractedDomainEvent, "occurred_at", "2026-01-01T10:00:00Z"),
+    ],
+)
+def test_invalid_revision_payload(
+    event_models: DomainEventModelMapper,
+    event_type: type[HistoryDomainEvent],
+    field: str,
+    value: object,
+) -> None:
+    model = event_models.to_orm(make_event(event_type))
+    model.payload[field] = value
 
     with pytest.raises(DomainEventConversionException):
         event_models.from_orm(model)

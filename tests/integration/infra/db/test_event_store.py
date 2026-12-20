@@ -43,6 +43,7 @@ from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.infra.adapters.event_store.exception import EventStoreIntegrityException
+from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.db.models.event_store import AggregateStreamModel, DomainEventModel
 from src.infra.db.policies.stream import StreamKeyPolicy
 from tests.factories.event_store import make_event_model, make_stream
@@ -522,13 +523,27 @@ async def test_corrupted_stream_key(
         await store.load(stream_id)
 
 
-async def test_missing_revision_target(store: EventStore) -> None:
+async def test_missing_revision_target(
+    store: EventStore,
+    session: AsyncSession,
+    event_models: DomainEventModelMapper,
+) -> None:
     stream_id = await store.get_or_create_stream(MEMBER)
     event = make_event(MemberFactTimeConfirmedDomainEvent)
     event.aggregate_id = stream_id
     event.aggregate_version = AggregateVersion(1)
 
-    await store.save([event], expected_version=AggregateVersion.initial())
+    with pytest.raises(InvalidEventBatchException):
+        await store.save([event], expected_version=AggregateVersion.initial())
+
+    assert await store.load(stream_id) == []
+
+    session.add(event_models.to_orm(event))
+    await session.execute(
+        update(AggregateStreamModel)
+        .where(AggregateStreamModel.aggregate_id == stream_id.value)
+        .values(current_version=1)
+    )
 
     with pytest.raises(CorruptedStreamException):
         await store.load(stream_id)

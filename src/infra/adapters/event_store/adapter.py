@@ -10,8 +10,10 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.domain.aggregates.member.exception import InvalidFactRevisionException
 from src.domain.event.base import DomainEvent
 from src.domain.event.history import HistoryDomainEvent
+from src.domain.event.member import MemberFactRevisionDomainEvent
 from src.domain.event_store.base import (
     EventStore,
     SequenceEntry,
@@ -24,6 +26,7 @@ from src.domain.event_store.exception import (
     StreamNotFoundException,
 )
 from src.domain.uuid7 import uuid7_native
+from src.domain.validators.member import MemberHistoryValidator
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.entity import EntityIdValue
 from src.infra.adapters.event_store.exception import EventStoreIntegrityException
@@ -292,6 +295,8 @@ class SQLAlchemyEventStoreAdapter(EventStore):
         if not saved:
             return []
 
+        await self._validate_revisions(streams)
+
         with LogContext(operation="event_store.save", observation_id=observation_id):
             try:
                 for increment, expected in versions.items():
@@ -330,6 +335,35 @@ class SQLAlchemyEventStoreAdapter(EventStore):
             )
 
             return entries
+
+    async def _validate_revisions(self, streams: list[StreamAppend]) -> None:
+        revised = {
+            stream.events[0].aggregate_id: stream
+            for stream in streams
+            if any(
+                isinstance(event, MemberFactRevisionDomainEvent)
+                for event in stream.events
+            )
+        }
+
+        if not revised:
+            return
+
+        histories = await self.load_many(list(revised))
+
+        for identity, stream in revised.items():
+            history = histories[identity]
+
+            if len(history) != stream.expected_version.value:
+                raise OptimisticLockException()
+
+            try:
+                MemberHistoryValidator.validate_references(
+                    [*history, *stream.events],
+                    stored_version=len(history),
+                )
+            except InvalidFactRevisionException as error:
+                raise InvalidEventBatchException() from error
 
     async def _advance_versions(
         self,

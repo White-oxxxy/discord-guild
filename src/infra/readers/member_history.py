@@ -1,9 +1,7 @@
-from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
-from itertools import batched
+from itertools import chain
 from typing import override
-from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,9 +9,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
 from src.application.dto.history import MemberHistoryRevision
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
-from src.domain.event.base import DomainEvent
-from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
-from src.domain.event_store.base import MEMBER_HISTORY, SequenceEntry
+from src.domain.event.member import MemberFactRevisionDomainEvent
+from src.domain.event_store.base import MEMBER_HISTORY, EventStore, SequenceEntry
 from src.infra.adapters.event_store.exception import InvalidSequencePageLimitException
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.db.models.event_store import (
@@ -30,6 +27,7 @@ from src.infra.db.models.event_store import (
 class SQLAlchemyMemberHistoryReader(MemberHistoryReader):
     _session: AsyncSession
     _events: DomainEventModelMapper
+    _store: EventStore
 
     @override
     async def latest_position(self, guild_id: str) -> int:
@@ -77,35 +75,16 @@ class SQLAlchemyMemberHistoryReader(MemberHistoryReader):
             )
             for entry, model in rows
         ]
-        histories = await self._confirmation_histories(entries)
-
-        return [
-            MemberHistoryFactoryV1.from_entry(
-                entry, histories.get(entry.event.aggregate_id.value, ())
-            )
-            for entry in entries
-        ]
-
-    async def _confirmation_histories(
-        self, entries: list[SequenceEntry]
-    ) -> dict[UUID, list[DomainEvent]]:
         targets = {
-            entry.event.aggregate_id.value
+            entry.event.aggregate_id
             for entry in entries
-            if isinstance(entry.event, MemberFactTimeConfirmedDomainEvent)
+            if isinstance(entry.event, MemberFactRevisionDomainEvent)
         }
-        histories: dict[UUID, list[DomainEvent]] = defaultdict(list)
 
-        for batch in batched(targets, 500):
-            statement = (
-                select(DomainEventModel)
-                .where(DomainEventModel.aggregate_id.in_(batch))
-                .order_by(
-                    DomainEventModel.aggregate_id, DomainEventModel.aggregate_version
-                )
-            )
+        if not targets:
+            return [MemberHistoryFactoryV1.from_entry(entry) for entry in entries]
 
-            for model in await self._session.scalars(statement):
-                histories[model.aggregate_id].append(self._events.from_orm(model))
+        histories = await self._store.load_many(list(targets))
+        history = chain.from_iterable(histories.values())
 
-        return histories
+        return list(MemberHistoryFactoryV1.from_entries(entries, history))

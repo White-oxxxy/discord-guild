@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberFactDomainEvent,
-    MemberFactTimeConfirmedDomainEvent,
+    MemberFactRevisionDomainEvent,
 )
 from src.domain.event_store.base import MEMBER_HISTORY, SequenceEntry
 from src.domain.uuid7 import uuid7_native
@@ -63,7 +63,7 @@ class EventSequences:
 
         for event, model in saved:
             if isinstance(
-                event, (GuildMemberFactDomainEvent, MemberFactTimeConfirmedDomainEvent)
+                event, (GuildMemberFactDomainEvent, MemberFactRevisionDomainEvent)
             ):
                 guild_id = event.observation.key.guild_id.value
                 groups[MEMBER_HISTORY, guild_id].append((event, model))

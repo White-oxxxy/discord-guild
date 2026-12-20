@@ -1,19 +1,26 @@
-from collections.abc import Sequence
+from collections import defaultdict
+from collections.abc import Iterable, Sequence
 from dataclasses import replace
 from functools import partial
+from uuid import UUID
 
 from src.application.dto.history import (
     MemberHistoryRevision,
     MemberRoleRevision,
     MembershipRevision,
 )
-from src.domain.aggregates.member.exception import InvalidMemberEventException
+from src.domain.aggregates.member.exception import (
+    InvalidFactRevisionException,
+    InvalidMemberEventException,
+)
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberDiscoveredDomainEvent,
     GuildMemberFactDomainEvent,
     GuildMemberJoinedDomainEvent,
     GuildMemberLeftDomainEvent,
+    MemberFactCorrectedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDeletedDomainEvent,
@@ -23,9 +30,40 @@ from src.domain.event.member import (
 )
 from src.domain.event_store.base import MEMBER_HISTORY, SequenceEntry
 from src.domain.event_store.exception import CorruptedStreamException
+from src.domain.validators.member_revision import MemberRevisionValidator
 
 
 class MemberHistoryFactoryV1:
+    @classmethod
+    def from_entries(
+        cls,
+        entries: Sequence[SequenceEntry],
+        history: Iterable[DomainEvent],
+    ) -> tuple[MemberHistoryRevision, ...]:
+        targets = {
+            entry.event.fact_id
+            for entry in entries
+            if isinstance(entry.event, MemberFactRevisionDomainEvent)
+        }
+        by_fact: dict[UUID, list[DomainEvent]] = defaultdict(list)
+
+        for event in history:
+            if isinstance(event, GuildMemberFactDomainEvent) and event.id in targets:
+                by_fact[event.id].append(event)
+
+            elif (
+                isinstance(event, MemberFactRevisionDomainEvent)
+                and event.fact_id in targets
+            ):
+                by_fact[event.fact_id].append(event)
+
+        return tuple(
+            cls.from_entry(entry, by_fact[entry.event.fact_id])
+            if isinstance(entry.event, MemberFactRevisionDomainEvent)
+            else cls.from_entry(entry)
+            for entry in entries
+        )
+
     @classmethod
     def from_entry(
         cls,
@@ -38,7 +76,7 @@ class MemberHistoryFactoryV1:
             entry.sequence_name != MEMBER_HISTORY
             or event.version != 1
             or not isinstance(
-                event, (GuildMemberFactDomainEvent, MemberFactTimeConfirmedDomainEvent)
+                event, (GuildMemberFactDomainEvent, MemberFactRevisionDomainEvent)
             )
             or event.observation.key.guild_id.value != entry.sequence_key
         ):
@@ -48,7 +86,7 @@ class MemberHistoryFactoryV1:
             return cls._from_fact(event, entry)
 
         original = None
-        evidence = []
+        previous = []
 
         for prior in history:
             if (
@@ -64,34 +102,63 @@ class MemberHistoryFactoryV1:
                 original = prior
 
             elif (
-                isinstance(prior, MemberFactTimeConfirmedDomainEvent)
+                isinstance(prior, MemberFactRevisionDomainEvent)
                 and prior.fact_id == event.fact_id
             ):
-                evidence.append(prior.observation.observation_id)
+                previous.append(prior)
 
-        if (
-            original is None
-            or original.membership_id != event.membership_id
-            or original.observation.key != event.observation.key
-            or isinstance(original, MemberRoleDiscoveredDomainEvent)
-            or event.revision != len(evidence) + 2
-        ):
+        if original is None:
             raise CorruptedStreamException()
 
-        evidence.append(event.observation.observation_id)
-        revision = replace(
+        occurred_at = original.occurred_at
+        evidence: list[UUID] = []
+        retracted = False
+
+        for revision in (*previous, event):
+            if (
+                retracted
+                or revision.membership_id != original.membership_id
+                or revision.observation.key != original.observation.key
+                or revision.revision != len(evidence) + 2
+                or revision.observation.observation_id
+                == original.observation.observation_id
+                or revision.observation.observation_id in evidence
+            ):
+                raise CorruptedStreamException()
+
+            try:
+                MemberRevisionValidator.validate_target(revision, original)
+            except InvalidFactRevisionException as error:
+                raise CorruptedStreamException() from error
+
+            evidence.append(revision.observation.observation_id)
+
+            if isinstance(
+                revision,
+                (MemberFactCorrectedDomainEvent, MemberFactTimeConfirmedDomainEvent),
+            ):
+                occurred_at = revision.occurred_at
+            else:
+                retracted = True
+
+        result = replace(
             cls._from_fact(original, entry),
             revision=event.revision,
             aggregate_version=event.aggregate_version.value,
-            occurred_at=event.occurred_at,
+            occurred_at=occurred_at,
             supporting_observation_ids=tuple(evidence),
             correction_reason=event.event_name,
+            retracted=retracted,
         )
 
-        if isinstance(revision, MembershipRevision) and revision.action == "discovered":
-            return replace(revision, action="joined")
+        if occurred_at is not None:
+            if isinstance(result, MembershipRevision) and result.action == "discovered":
+                return replace(result, action="joined")
 
-        return revision
+            if isinstance(result, MemberRoleRevision) and result.action == "initial":
+                return replace(result, action="assigned")
+
+        return result
 
     @staticmethod
     def _from_fact(

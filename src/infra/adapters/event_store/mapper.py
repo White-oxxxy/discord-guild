@@ -74,7 +74,9 @@ class DomainEventModelMapper:
 
         if aggregate_type == AggregateType.GUILD_MEMBER:
             try:
-                MemberHistoryValidator.validate_references(events)
+                MemberHistoryValidator.validate_references(
+                    events, stored_version=version
+                )
 
             except InvalidFactRevisionException as err:
                 raise CorruptedStreamException() from err
