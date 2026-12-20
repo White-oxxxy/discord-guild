@@ -15,6 +15,7 @@ from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     GuildMemberProfileChangedDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberJoinRecoveredDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
@@ -223,7 +224,15 @@ class MemberEventFactory:
         ):
             return None
 
-        return MemberFactTimeConfirmedDomainEvent(
+        event_type = MemberFactTimeConfirmedDomainEvent
+
+        if (
+            isinstance(fact.origin, GuildMemberDiscoveredDomainEvent)
+            and observation.position < fact.origin.observation.position
+        ):
+            event_type = MemberJoinRecoveredDomainEvent
+
+        return event_type(
             aggregate_id=fact.origin.aggregate_id,
             observation=observation,
             membership_id=fact.origin.membership_id,

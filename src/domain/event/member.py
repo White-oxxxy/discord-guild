@@ -147,3 +147,11 @@ class MemberFactTimeConfirmedDomainEvent(GuildMemberDomainEvent):
     fact_id: UUID
     revision: int
     occurred_at: datetime
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
+class MemberJoinRecoveredDomainEvent(MemberFactTimeConfirmedDomainEvent):
+    event_name = "guild.member.join_recovered"

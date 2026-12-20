@@ -1,5 +1,7 @@
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import MappingProxyType
 from typing import override
 from uuid import UUID
 
@@ -41,6 +43,16 @@ class GuildMemberAggregate(HistoryAggregate):
     opened_at: datetime | None = field(default=None, init=False)
     opened_position: int | None = field(default=None, init=False)
 
+    _unconfirmed_periods: dict[UUID, tuple[int, int, datetime]] = field(
+        default_factory=dict,
+        init=False,
+        repr=False,
+    )
+
+    @property
+    def unconfirmed_periods(self) -> Mapping[UUID, tuple[int, int, datetime]]:
+        return MappingProxyType(self._unconfirmed_periods)
+
     def observe(
         self,
         event: GuildMemberDomainEvent,
@@ -70,6 +82,17 @@ class GuildMemberAggregate(HistoryAggregate):
                 self.joined_at = event.occurred_at
 
             case GuildMemberLeftDomainEvent():
+                if (
+                    self.joined_at is None
+                    and self.opened_at is not None
+                    and self.opened_position is not None
+                ):
+                    self._unconfirmed_periods[event.membership_id] = (
+                        self.opened_position,
+                        event.observation.position,
+                        self.opened_at,
+                    )
+
                 self.membership_id = None
                 self.opened_at = self.joined_at = None
                 self.opened_position = None
@@ -102,6 +125,8 @@ class GuildMemberAggregate(HistoryAggregate):
             case MemberFactTimeConfirmedDomainEvent():
                 if event.fact_id == self.membership_id:
                     self.joined_at = event.occurred_at
+                else:
+                    self._unconfirmed_periods.pop(event.fact_id, None)
 
             case _:
                 raise InvalidMemberEventException()

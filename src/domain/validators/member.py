@@ -21,6 +21,7 @@ from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     GuildMemberProfileChangedDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberJoinRecoveredDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDeletedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
@@ -28,7 +29,7 @@ from src.domain.event.member import (
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleRemovedDomainEvent,
 )
-from src.domain.values.member.base import MemberObservation
+from src.domain.values.member.base import MemberObservation, Source
 from src.domain.values.profile.base import MemberProfile
 from src.domain.values.role import RoleDiscordIdValue
 
@@ -70,6 +71,9 @@ class MemberHistoryValidator:
         ):
             MemberHistoryValidator.validate_late_join(member, event)
             return
+
+        if isinstance(event, MemberJoinRecoveredDomainEvent):
+            raise InvalidFactRevisionException()
 
         MemberHistoryValidator.validate_observation(member, event.observation)
 
@@ -133,22 +137,39 @@ class MemberHistoryValidator:
         if evidence.key != member.key:
             raise MemberStreamMismatchException()
 
-        if (
-            last is None
-            or evidence.observation_id == last.observation_id
-            or member.opened_position is None
-            or evidence.position <= member.opened_position
-        ):
+        if last is None or evidence.observation_id == last.observation_id:
             raise MemberObservationConflictException()
 
-        if (
-            event.fact_id != member.membership_id
-            or event.membership_id != member.membership_id
-            or member.joined_at is not None
-            or member.opened_at is None
-            or event.occurred_at > member.opened_at
-            or event.revision != 2
-        ):
+        if event.fact_id != event.membership_id or event.revision != 2:
+            raise InvalidFactRevisionException()
+
+        if event.membership_id == member.membership_id:
+            if member.joined_at is not None:
+                raise InvalidFactRevisionException()
+
+            start, end = member.opened_position, last.position
+            opened_at = member.opened_at
+        else:
+            period = member.unconfirmed_periods.get(event.membership_id)
+
+            if period is None:
+                raise InvalidFactRevisionException()
+
+            start, end, opened_at = period
+
+        if isinstance(event, MemberJoinRecoveredDomainEvent):
+            if (
+                evidence.source != Source.GATEWAY
+                or start is None
+                or evidence.position >= start
+                or event.occurred_at > evidence.observed_at
+            ):
+                raise MemberObservationConflictException()
+
+        elif start is None or not start < evidence.position < end:
+            raise MemberObservationConflictException()
+
+        if opened_at is None or event.occurred_at > opened_at:
             raise InvalidFactRevisionException()
 
     @staticmethod
@@ -196,11 +217,15 @@ class MemberHistoryValidator:
             return
 
         revisions: dict[UUID, tuple[UUID, int, datetime | None, UUID]] = {}
+        discoveries: set[UUID] = set()
 
         for event in sorted(events, key=lambda event: event.aggregate_version):
             if isinstance(event, GuildMemberFactDomainEvent) and event.id in targets:
                 if isinstance(event, MemberRoleDiscoveredDomainEvent):
                     raise InvalidFactRevisionException()
+
+                if isinstance(event, GuildMemberDiscoveredDomainEvent):
+                    discoveries.add(event.id)
 
                 revisions[event.id] = (
                     event.membership_id,
@@ -209,6 +234,11 @@ class MemberHistoryValidator:
                     event.observation.observation_id,
                 )
             elif isinstance(event, MemberFactTimeConfirmedDomainEvent):
+                if isinstance(event, MemberJoinRecoveredDomainEvent) and (
+                    event.fact_id not in discoveries
+                ):
+                    raise InvalidFactRevisionException()
+
                 previous = revisions.get(event.fact_id)
                 if previous is None:
                     raise InvalidFactRevisionException()

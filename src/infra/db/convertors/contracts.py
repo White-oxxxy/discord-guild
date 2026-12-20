@@ -23,6 +23,7 @@ HISTORY_EVENTS: tuple[type[HistoryDomainEvent], ...] = (
     member.MemberRoleDeletedDomainEvent,
     member.MemberRoleEndedWithMembershipDomainEvent,
     member.MemberFactTimeConfirmedDomainEvent,
+    member.MemberJoinRecoveredDomainEvent,
     member_audit.GuildMemberAuditObservedDomainEvent,
     directory_sync.GuildDirectorySyncStartedDomainEvent,
     directory_sync.GuildDirectorySyncCompletedDomainEvent,

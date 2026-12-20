@@ -710,3 +710,57 @@ def test_confirmation_cannot_start_a_stream(
 
     assert member.last_observation is None
     assert member.pull_events() == []
+
+
+def test_closed_join_requires_evidence_inside_the_original_period(
+    member_key: MemberKey,
+    member: GuildMemberAggregate,
+) -> None:
+    first = observation(member_key, 2)
+    opening = MemberEventFactory.opening(member.id, first, joined=False, joined_at=None)
+    member.observe(opening)
+    member.observe(
+        GuildMemberLeftDomainEvent(
+            aggregate_id=member.id,
+            membership_id=opening.id,
+            observation=observation(member_key, 4),
+        )
+    )
+    returned = observation(member_key, 6)
+    member.observe(
+        GuildMemberJoinedDomainEvent(aggregate_id=member.id, observation=returned)
+    )
+    history = member.pull_events()
+
+    correction = MemberEventFactory.confirmation(
+        member,
+        fact(opening),
+        observation(member_key, 3),
+        first.observed_at,
+    )
+    assert correction is not None
+
+    for position in (1, 2, 4, 5):
+        with pytest.raises(MemberObservationConflictException):
+            member.observe(
+                replace(correction, observation=observation(member_key, position))
+            )
+
+    unknown = uuid4()
+    with pytest.raises(InvalidFactRevisionException):
+        member.observe(replace(correction, fact_id=unknown, membership_id=unknown))
+
+    with pytest.raises(InvalidFactRevisionException):
+        member.observe(replace(correction, occurred_at=returned.observed_at))
+
+    assert member.pull_events() == []
+    member.observe(correction)
+    assert member.pull_events() == [correction]
+
+    restored = GuildMemberAggregate.rehydrate([*history, correction])
+    assert restored.last_observation == returned
+    assert restored.joined_at is None
+    assert restored.pull_events() == []
+
+    with pytest.raises(InvalidFactRevisionException):
+        restored.observe(replace(correction, observation=observation(member_key, 3)))
