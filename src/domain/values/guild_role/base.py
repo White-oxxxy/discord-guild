@@ -2,11 +2,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from uuid import UUID
 
-from src.domain.validators.role_values import (
-    validate_details,
-    validate_key,
-    validate_observation,
-)
+from src.domain.validators.role_values import RoleValueValidator
 from src.domain.values.base import CompositeValueObject
 from src.domain.values.guild import GuildDiscordIdValue
 from src.domain.values.member.base import Delivery, Source
@@ -23,7 +19,7 @@ class RoleKey(CompositeValueObject):
     role_id: RoleDiscordIdValue
 
     def __post_init__(self) -> None:
-        validate_key(self)
+        RoleValueValidator.validate_key(self)
 
 
 @dataclass(
@@ -38,7 +34,7 @@ class RoleDetails(CompositeValueObject):
     permissions: int | None = None
 
     def __post_init__(self) -> None:
-        validate_details(self)
+        RoleValueValidator.validate_details(self)
 
 
 @dataclass(
@@ -56,4 +52,4 @@ class RoleObservation(CompositeValueObject):
     occurred_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        validate_observation(self)
+        RoleValueValidator.validate_observation(self)

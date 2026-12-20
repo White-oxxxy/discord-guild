@@ -4,12 +4,7 @@ from enum import StrEnum
 from typing import Self
 from uuid import UUID
 
-from src.domain.validators.coverage_values import (
-    validate_checkpoint,
-    validate_gap,
-    validate_interval,
-    validate_key,
-)
+from src.domain.validators.coverage_values import CoverageValueValidator
 from src.domain.values.base import CompositeValueObject
 from src.domain.values.guild import GuildDiscordIdValue
 
@@ -39,7 +34,7 @@ class CoverageKey(CompositeValueObject):
     family: HistoryFamily
 
     def __post_init__(self) -> None:
-        validate_key(self)
+        CoverageValueValidator.validate_key(self)
 
 
 @dataclass(
@@ -54,7 +49,7 @@ class HistoryCheckpoint(CompositeValueObject):
     collector_version: int | None = None
 
     def __post_init__(self) -> None:
-        validate_checkpoint(self)
+        CoverageValueValidator.validate_checkpoint(self)
 
 
 @dataclass(
@@ -67,7 +62,7 @@ class GapInterval(CompositeValueObject):
     end_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        validate_interval(self)
+        CoverageValueValidator.validate_interval(self)
 
     def contains(self, other: Self) -> bool:
         return self.start_at <= other.start_at and (
@@ -90,4 +85,4 @@ class HistoryGap(CompositeValueObject):
     resumed_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        validate_gap(self)
+        CoverageValueValidator.validate_gap(self)

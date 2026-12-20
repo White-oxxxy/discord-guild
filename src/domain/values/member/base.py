@@ -4,12 +4,7 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from src.domain.validators.member_values import (
-    validate_audit_entry,
-    validate_key,
-    validate_observation,
-    validate_roles,
-)
+from src.domain.validators.member_values import MemberValueValidator
 from src.domain.values.base import CompositeValueObject
 from src.domain.values.guild import GuildDiscordIdValue
 from src.domain.values.role import RoleDiscordIdValue
@@ -26,7 +21,7 @@ class MemberKey(CompositeValueObject):
     user_id: UserDiscordIdValue
 
     def __post_init__(self) -> None:
-        validate_key(self)
+        MemberValueValidator.validate_key(self)
 
 
 @dataclass(
@@ -38,7 +33,7 @@ class MemberRoles(CompositeValueObject):
     ids: frozenset[RoleDiscordIdValue]
 
     def __post_init__(self) -> None:
-        validate_roles(self)
+        MemberValueValidator.validate_roles(self)
 
 
 class Source(StrEnum):
@@ -70,7 +65,7 @@ class MemberObservation(CompositeValueObject):
     first_conflicting_at: datetime | None = None
 
     def __post_init__(self) -> None:
-        validate_observation(self)
+        MemberValueValidator.validate_observation(self)
 
 
 @dataclass(
@@ -86,4 +81,4 @@ class MemberAuditEntry(CompositeValueObject):
     removed_role_ids: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        validate_audit_entry(self)
+        MemberValueValidator.validate_audit_entry(self)

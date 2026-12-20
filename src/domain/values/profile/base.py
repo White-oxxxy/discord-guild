@@ -3,11 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from uuid import UUID
 
-from src.domain.validators.profile_values import (
-    validate_discord_profile,
-    validate_member_profile,
-    validate_profile_observation,
-)
+from src.domain.validators.profile_values import ProfileValueValidator
 from src.domain.values.base import CompositeValueObject
 from src.domain.values.member.base import Delivery, Source
 from src.domain.values.user import UserDiscordIdValue
@@ -28,7 +24,7 @@ class ProfileObservation(CompositeValueObject):
     delivery: Delivery
 
     def __post_init__(self) -> None:
-        validate_profile_observation(self)
+        ProfileValueValidator.validate_profile_observation(self)
 
 
 @dataclass(
@@ -44,7 +40,7 @@ class DiscordProfile(CompositeValueObject):
     is_bot: bool | UNSET = UNSET
 
     def __post_init__(self) -> None:
-        validate_discord_profile(self)
+        ProfileValueValidator.validate_discord_profile(self)
 
 
 @dataclass(
@@ -58,4 +54,4 @@ class MemberProfile(CompositeValueObject):
     banner_hash: str | None | UNSET = UNSET
 
     def __post_init__(self) -> None:
-        validate_member_profile(self)
+        ProfileValueValidator.validate_member_profile(self)
