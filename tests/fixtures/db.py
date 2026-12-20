@@ -34,10 +34,12 @@ def cockroach_url() -> Iterator[str]:
 
         return
 
+    sql_memory = "1GiB" if os.getenv("GUILD_LOAD_TESTS") == "1" else "128MiB"
     database = (
         DockerContainer("cockroachdb/cockroach:v25.4.3")
         .with_command(
-            "start-single-node --insecure --store=type=mem,size=1GiB --cache=128MiB --max-sql-memory=128MiB"
+            "start-single-node --insecure --store=type=mem,size=1GiB --cache=128MiB "
+            f"--max-sql-memory={sql_memory}"
         )
         .with_exposed_ports(26257, 8080)
         .waiting_for(HttpWaitStrategy(8080, "/health?ready=1"))
