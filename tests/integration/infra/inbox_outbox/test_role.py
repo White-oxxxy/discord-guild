@@ -52,7 +52,7 @@ from src.infra.adapters.message_broker.integration_events.guild_role import (
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update, role_update
@@ -200,17 +200,19 @@ async def test_snapshot_without_changes_keeps_inbox_position(
         assert snapshot.valid_from == first.observed_at
         assert snapshot.aggregate_version == 1
 
-        message = await session.scalar(
-            select(InboxMessageModel).where(
-                InboxMessageModel.event_id == repeated.event_id
+        delivery = await session.scalar(
+            select(InboxDeliveryModel).where(
+                InboxDeliveryModel.event_id == repeated.event_id
             )
         )
 
-        assert message is not None
-        assert message.status == MessageStatus.PROCESSED
-        assert message.payload["sync_id"] == str(repeated.sync_id)
-        assert message.payload["stream_position"] == repeated.stream_position
-        assert message.payload["observation_id"] == str(repeated.observation_id)
+        assert delivery is not None
+        assert delivery.status == MessageStatus.PROCESSED
+        assert delivery.message.payload["sync_id"] == str(repeated.sync_id)
+        assert delivery.message.payload["stream_position"] == repeated.stream_position
+        assert delivery.message.payload["observation_id"] == str(
+            repeated.observation_id
+        )
 
 
 async def test_rejected_role_does_not_change_history(
@@ -275,7 +277,7 @@ async def test_rollback_role_and_retry(
         assert await store.find_stream(ROLE) is None
         assert await _role_publications(queue_request) == []
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
 
@@ -490,8 +492,8 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         )
 
         status = await session.scalar(
-            select(InboxMessageModel.status).where(
-                InboxMessageModel.event_id == deleted.event_id
+            select(InboxDeliveryModel.status).where(
+                InboxDeliveryModel.event_id == deleted.event_id
             )
         )
         assert status == MessageStatus.PENDING

@@ -18,7 +18,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 
 
@@ -59,7 +59,7 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
 
     async with session.begin():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PROCESSED
         )
         ids = set(await session.scalars(select(OutboxMessageModel.event_id)))
@@ -106,7 +106,7 @@ async def test_exhausted_retries_leave_message_pending(
 
     async with session.begin():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
         assert await session.scalar(select(OutboxMessageModel.id)) is None

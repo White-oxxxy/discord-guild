@@ -18,6 +18,7 @@ from src.domain.values.profile.base import MemberProfile
 from src.infra.adapters.inbox_outbox.convertors.contracts import IntegrationEventTypeMap
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageAlreadyExistException,
+    InboxMessageConflictException,
     InboxMessageNotFoundException,
     InboxMessageRejectedException,
 )
@@ -38,7 +39,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberSnapshotIntegrationEvent,
 )
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update
@@ -82,7 +83,7 @@ async def test_versioned_database_round_trip(
 
     async with manager.transaction():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
         versions = await session.scalars(select(OutboxMessageModel.event_version))
@@ -114,7 +115,24 @@ async def test_duplicate_delivery_per_subscription(
 
     async with manager.transaction():
         await inbox.add(member_observed, subscription=COMMAND)
+
+    with pytest.raises(InboxMessageConflictException):
+        async with manager.transaction():
+            await inbox.add(
+                replace(member_observed, source_key="other"),
+                subscription=InboxSubscription.PROJECTION,
+            )
+
+    session = await queue_request.get(AsyncSession)
+    async with manager.transaction():
         await inbox.add(member_observed, subscription=InboxSubscription.PROJECTION)
+        assert (
+            await session.scalars(select(InboxMessageModel.event_id))
+        ).one() == member_observed.event_id
+        assert set(await session.scalars(select(InboxDeliveryModel.subscription))) == {
+            COMMAND,
+            InboxSubscription.PROJECTION,
+        }
 
     with pytest.raises(InboxMessageAlreadyExistException):
         async with manager.transaction():
@@ -270,7 +288,7 @@ async def test_inbox_event_store_outbox_atomicity(
         assert await store.find_stream(key) is None
         assert await session.scalar(select(OutboxMessageModel.id)) is None
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
 
@@ -293,7 +311,7 @@ async def test_inbox_event_store_outbox_atomicity(
         assert snapshot.aggregate_version == len(history)
         assert snapshot.membership_id == history[0].id
         assert snapshot.aggregate_id == str(stream_id.value)
-        assert await session.scalar(select(InboxMessageModel.processed_at)) is not None
+        assert await session.scalar(select(InboxDeliveryModel.processed_at)) is not None
 
         await outbox.mark_as_published(snapshot.event_id)
 
@@ -307,6 +325,7 @@ async def test_locked_message_is_not_claimed_twice(
 
     async with manager.transaction():
         await inbox.add(member_observed, subscription=COMMAND)
+        await inbox.add(member_observed, subscription=InboxSubscription.PROJECTION)
 
     async with create_container() as app, app() as request:
         other = await request.get(Inbox)
@@ -317,10 +336,26 @@ async def test_locked_message_is_not_claimed_twice(
 
             async with asyncio.timeout(10), other_manager.transaction():
                 assert await other.get_next_pending(subscription=COMMAND) is None
+                projection = InboxSubscription.PROJECTION
+                assert (
+                    await other.get_next_pending(subscription=projection)
+                    == member_observed
+                )
+                await other.mark_as_failed(
+                    member_observed.event_id,
+                    subscription=projection,
+                    retry_key="waiting",
+                )
 
             await inbox.mark_as_processed(
                 member_observed.event_id, subscription=COMMAND
             )
+
+    async with manager.transaction():
+        assert not await inbox.requeue_waiting("waiting", subscription=COMMAND)
+        assert await inbox.requeue_waiting("waiting", subscription=projection)
+        assert await inbox.get_next_pending(subscription=COMMAND) is None
+        assert await inbox.get_next_pending(subscription=projection) == member_observed
 
 
 async def test_rejection_discards_handler_changes(
@@ -346,7 +381,7 @@ async def test_rejection_discards_handler_changes(
 
     async with manager.transaction():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.FAILED
         )
         assert await session.scalar(select(OutboxMessageModel.id)) is None

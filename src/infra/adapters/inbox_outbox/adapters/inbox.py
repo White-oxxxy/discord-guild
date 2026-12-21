@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import override
 from uuid import UUID
 
@@ -11,15 +11,18 @@ from sqlalchemy import (
     select,
     update,
 )
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import (
     IntegrityError,
     SQLAlchemyError,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.domain.uuid7 import uuid7_native
 from src.infra.adapters.inbox_outbox.adapters.pending import next_pending
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageAlreadyExistException,
+    InboxMessageConflictException,
     InboxMessageNotFoundException,
 )
 from src.infra.adapters.inbox_outbox.mappers import (
@@ -31,6 +34,7 @@ from src.infra.adapters.inbox_outbox.message import (
     MessageStatus,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.subscriptions import InboxSubscriptionPolicy
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.context import LogContext
 from src.infra.adapters.log.events import event_log_context
@@ -38,7 +42,7 @@ from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
 from src.infra.db.convertors.inbox import InboxMessageModelConvertor
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 
 logger = logging.getLogger(__name__)
 
@@ -66,11 +70,15 @@ class SQLAlchemyInboxAdapter(Inbox):
                 subscription=subscription,
             )
 
-            message_orm: InboxMessageModel = self._model_message_convertor.to_orm(
-                message=message
-            )
+            await self._store_message(message)
 
-            self._session.add(message_orm)
+            for target in InboxSubscriptionPolicy.subscriptions(event, subscription):
+                delivery = (
+                    message
+                    if target is subscription
+                    else replace(message, id=uuid7_native(), subscription=target)
+                )
+                self._session.add(self._model_message_convertor.to_delivery(delivery))
 
             try:
                 await self._session.flush()
@@ -96,6 +104,27 @@ class SQLAlchemyInboxAdapter(Inbox):
                     event_id=event.event_id
                 ) from err
 
+    async def _store_message(self, message: InboxMessage) -> None:
+        model = self._model_message_convertor.to_orm(message)
+        row = InboxMessageModel
+        values = {
+            column.name: getattr(model, column.name) for column in row.__table__.columns
+        }
+        statement = (
+            insert(row)
+            .values(values)
+            .on_conflict_do_nothing(index_elements=[row.event_id])
+            .returning(row.event_id)
+        )
+
+        if await self._session.scalar(statement) is not None:
+            return
+
+        existing = select(row.event_id).filter_by(**values)
+
+        if await self._session.scalar(existing) is None:
+            raise InboxMessageConflictException(event_id=message.event_id)
+
     @override
     async def get_next_pending(
         self,
@@ -106,13 +135,13 @@ class SQLAlchemyInboxAdapter(Inbox):
             operation="inbox.get_next_pending",
             subscription=subscription.value,
         ):
-            message_orm = await next_pending(
+            delivery = await next_pending(
                 self._session,
-                InboxMessageModel,
-                InboxMessageModel.subscription == subscription,
+                InboxDeliveryModel,
+                InboxDeliveryModel.subscription == subscription,
             )
 
-            if message_orm is None:
+            if delivery is None:
                 logger.debug(
                     msg="Inbox: no pending messages",
                     extra={
@@ -122,16 +151,16 @@ class SQLAlchemyInboxAdapter(Inbox):
 
                 return None
 
-            with event_log_context(message_orm):
+            with event_log_context(delivery.message):
                 logger.info(
                     msg="Inbox: picked pending message",
                     extra={
-                        "event_id": message_orm.event_id,
+                        "event_id": delivery.event_id,
                         "log_type": LogType.DEV,
                     },
                 )
 
-                message_orm.status = MessageStatus.PROCESSING
+                delivery.status = MessageStatus.PROCESSING
 
                 try:
                     await self._session.flush()
@@ -147,8 +176,8 @@ class SQLAlchemyInboxAdapter(Inbox):
 
                     raise
 
-                message: InboxMessage = self._model_message_convertor.from_orm(
-                    model=message_orm
+                message: InboxMessage = self._model_message_convertor.from_delivery(
+                    delivery
                 )
 
                 event: BaseIntegrationEvent = self._events.to_event(message=message)
@@ -182,18 +211,18 @@ class SQLAlchemyInboxAdapter(Inbox):
         retry_key: str | None = None,
     ) -> None:
         stmt: Update = (
-            update(InboxMessageModel)
+            update(InboxDeliveryModel)
             .where(
-                InboxMessageModel.subscription == subscription,
-                InboxMessageModel.event_id == event_id,
-                InboxMessageModel.status == MessageStatus.PROCESSING,
+                InboxDeliveryModel.subscription == subscription,
+                InboxDeliveryModel.event_id == event_id,
+                InboxDeliveryModel.status == MessageStatus.PROCESSING,
             )
             .values(
                 status=status,
                 retry_key=retry_key,
                 processed_at=func.now() if status == MessageStatus.PROCESSED else None,
             )
-            .returning(InboxMessageModel.id)
+            .returning(InboxDeliveryModel.id)
         )
 
         with LogContext(
@@ -241,7 +270,7 @@ class SQLAlchemyInboxAdapter(Inbox):
         *,
         subscription: InboxSubscription,
     ) -> bool:
-        inbox = InboxMessageModel
+        inbox = InboxDeliveryModel
         candidates = await self._session.scalars(
             select(inbox.event_id)
             .where(
@@ -266,14 +295,14 @@ class SQLAlchemyInboxAdapter(Inbox):
         subscription: InboxSubscription,
     ) -> bool:
         statement = (
-            update(InboxMessageModel)
+            update(InboxDeliveryModel)
             .where(
-                InboxMessageModel.event_id == event_id,
-                InboxMessageModel.subscription == subscription,
-                InboxMessageModel.status == MessageStatus.FAILED,
+                InboxDeliveryModel.event_id == event_id,
+                InboxDeliveryModel.subscription == subscription,
+                InboxDeliveryModel.status == MessageStatus.FAILED,
             )
             .values(status=MessageStatus.PENDING, processed_at=None, retry_key=None)
-            .returning(InboxMessageModel.id)
+            .returning(InboxDeliveryModel.id)
         )
 
         return await self._session.scalar(statement) is not None
@@ -284,11 +313,11 @@ class SQLAlchemyInboxAdapter(Inbox):
         *,
         subscription: InboxSubscription,
     ) -> list[BaseIntegrationEvent]:
-        stmt: Select[InboxMessageModel] = (
-            select(InboxMessageModel)
+        stmt: Select[InboxDeliveryModel] = (
+            select(InboxDeliveryModel)
             .where(
-                InboxMessageModel.subscription == subscription,
-                InboxMessageModel.status == MessageStatus.PENDING,
+                InboxDeliveryModel.subscription == subscription,
+                InboxDeliveryModel.status == MessageStatus.PENDING,
             )
             .with_for_update(skip_locked=True)
         )
@@ -297,13 +326,13 @@ class SQLAlchemyInboxAdapter(Inbox):
             operation="inbox.to_processed",
             subscription=subscription.value,
         ):
-            result: Result[InboxMessageModel] = await self._session.execute(
+            result: Result[InboxDeliveryModel] = await self._session.execute(
                 statement=stmt
             )
 
-            message_orms: list[InboxMessageModel] = list(result.scalars().all())
+            deliveries: list[InboxDeliveryModel] = list(result.scalars().all())
 
-            if len(message_orms) == 0:
+            if len(deliveries) == 0:
                 logger.debug(
                     msg="Inbox: no pending messages to process",
                     extra={
@@ -313,17 +342,17 @@ class SQLAlchemyInboxAdapter(Inbox):
 
                 return []
 
-            with LogContext(batch_size=len(message_orms)):
+            with LogContext(batch_size=len(deliveries)):
                 logger.info(
                     msg="Inbox: picked pending messages",
                     extra={
-                        "batch_size": len(message_orms),
+                        "batch_size": len(deliveries),
                         "log_type": LogType.DEV,
                     },
                 )
 
-                for message_orm in message_orms:
-                    message_orm.status = MessageStatus.PROCESSING
+                for delivery in deliveries:
+                    delivery.status = MessageStatus.PROCESSING
 
                 try:
                     await self._session.flush()
@@ -342,10 +371,10 @@ class SQLAlchemyInboxAdapter(Inbox):
 
                 events: list[BaseIntegrationEvent] = []
 
-                for message_orm in message_orms:
-                    with event_log_context(message_orm):
+                for delivery in deliveries:
+                    with event_log_context(delivery.message):
                         inbox_message: InboxMessage = (
-                            self._model_message_convertor.from_orm(model=message_orm)
+                            self._model_message_convertor.from_delivery(delivery)
                         )
 
                         event: BaseIntegrationEvent = self._events.to_event(

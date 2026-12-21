@@ -47,7 +47,7 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberSnapshotIntegrationEvent,
 )
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import observation
 from tests.factories.observations import member_update
@@ -368,7 +368,7 @@ async def test_rollback_both_streams_and_snapshots(
         assert await store.find_stream(PROFILE) is None
         assert await session.scalar(select(OutboxMessageModel.id)) is None
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
 

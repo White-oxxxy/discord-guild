@@ -29,7 +29,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildRoleObservedIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import finish_sync, member_update, role_update
 
@@ -360,8 +360,8 @@ async def test_retry_after_rollback_of_completion(
 
     async with manager.transaction():
         status = await session.scalar(
-            select(InboxMessageModel.status).where(
-                InboxMessageModel.event_id == finish.event_id
+            select(InboxDeliveryModel.status).where(
+                InboxDeliveryModel.event_id == finish.event_id
             )
         )
         assert status == MessageStatus.PENDING

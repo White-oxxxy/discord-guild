@@ -1,12 +1,13 @@
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
-from unittest.mock import patch
-from uuid import uuid4
+from unittest.mock import call, patch
+from uuid import UUID, uuid4
 
 import pytest
 from dishka import AsyncContainer
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.application.command.member.revise_member_history.command import (
     ReviseMemberHistoryCommand,
@@ -16,18 +17,26 @@ from src.application.command.member.revise_member_history.handler import (
 )
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.container import create_container
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
 from src.domain.event.member import (
+    GuildMemberFactDomainEvent,
     GuildMemberLeftDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
 )
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberPresenceConfirmedDomainEvent,
+)
 from src.domain.event_store.base import (
     AggregateType,
     EventStore,
     SequenceEntry,
+    StreamAppend,
     StreamKey,
 )
 from src.domain.event_store.exception import InvalidEventBatchException
@@ -41,7 +50,10 @@ from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    EvidenceInboxProcessor,
+    InboxProcessor,
+)
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -50,13 +62,15 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.models.event_store import AggregateStreamModel
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 from src.infra.db.models.member_role import ActiveMemberRoleModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update
+from tests.ioc.database import engine_provider
 
 MEMBER = StreamKey(
     aggregate_type=AggregateType.GUILD_MEMBER,
@@ -276,7 +290,7 @@ async def test_revision_rollback_after_partial_outbox_write(
 
     async with session.begin():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
         assert await store.load(stream) == original
@@ -318,7 +332,7 @@ async def test_revision_rollback_after_partial_outbox_write(
 
     async with session.begin():
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PROCESSED
         )
         assert await journal.latest_position("11") == start + expected_count
@@ -671,7 +685,11 @@ async def test_role_endings_rollback_retry_and_replay_after_legacy_exit(
             assert event.departure_fact_id == left.id
             assert event.fact_id == ending.id
 
+        pending = await session.scalars(
+            select(OutboxMessageModel.event_id).with_for_update()
+        )
         published = await outbox.to_publish()
+        assert {event.event_id for event in published} == set(pending)
         assert len(published) == 2
         await session.execute(delete(OutboxMessageModel))
 
@@ -696,3 +714,228 @@ async def test_role_endings_rollback_retry_and_replay_after_legacy_exit(
                 == MemberRoleEndingTimeConfirmedDomainEvent.event_name
             )
             assert convertor.to_outbox_event(row) in published
+
+
+async def _prepare_pending_presence(
+    request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> tuple[GuildMemberObservedIntegrationEvent, ReviseMemberHistoryCommand]:
+    session = await request.get(AsyncSession)
+    inbox = await request.get(Inbox)
+    commands = await request.get(InboxProcessor)
+    evidence = await request.get(EvidenceInboxProcessor)
+    store = await request.get(EventStore)
+
+    opening = replace(member_observed, stream_position=1, roles=None)
+    original = replace(
+        member_update(opening), joined_at=opening.observed_at - timedelta(days=1)
+    )
+    repeated = replace(
+        member_update(original),
+        roles=member_observed.roles,
+        joined_at=original.joined_at,
+    )
+    departure = replace(member_update(repeated), action="remove")
+
+    for event in (opening, original, repeated, departure):
+        async with session.begin():
+            await inbox.add(event, subscription=InboxSubscription.COMMAND)
+
+        assert await commands.process_next() == MessageStatus.PROCESSED
+
+        if event is original:
+            assert await evidence.process_next() == MessageStatus.PROCESSED
+
+    async with session.begin():
+        member = await store.find_stream(MEMBER)
+        assert member is not None
+        history = await store.load(member)
+        await session.execute(delete(OutboxMessageModel))
+
+    command = ReviseMemberHistoryCommand(
+        guild_id="11",
+        user_id="22",
+        observation_id=uuid4(),
+        source="reconciliation",
+        source_key="review:1",
+        delivery="import",
+        stream_position=departure.stream_position + 1,
+        observed_at=departure.observed_at + timedelta(seconds=1),
+        fact_id=history[0].id,
+        expected_version=len(history),
+        action="retract",
+    )
+
+    return repeated, command
+
+
+async def test_retraction_and_presence_withdrawal_commit_together(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    evidence = await queue_request.get(EvidenceInboxProcessor)
+    store = await queue_request.get(EventStore)
+    revise = await queue_request.get(ReviseMemberHistoryCommandHandler)
+    journal = await queue_request.get(MemberHistoryReader)
+    outbox = await queue_request.get(Outbox)
+
+    repeated, command = await _prepare_pending_presence(queue_request, member_observed)
+    assert await evidence.process_next() == MessageStatus.PROCESSED
+
+    async with session.begin():
+        member = await store.find_stream(MEMBER)
+        stream = await store.find_stream(
+            replace(MEMBER, aggregate_type=AggregateType.MEMBER_EVIDENCE)
+        )
+        assert member is not None
+        assert stream is not None
+        before = await store.load_many([member, stream])
+        initial = MemberEvidenceAggregate.rehydrate(before[stream])
+        assert len(initial.confirmed) == 1
+        start = await journal.latest_position("11")
+
+    count = sum(
+        isinstance(event, GuildMemberFactDomainEvent) for event in before[member]
+    )
+
+    async def fail(events: tuple[BaseIntegrationEvent, ...]) -> None:
+        assert len(events) == count
+        assert await store.has_observation(stream, command.observation_id)
+        await outbox.add(events[0])
+        raise RuntimeError("interrupt withdrawal")
+
+    with (
+        patch.object(outbox, "add_many", side_effect=fail),
+        pytest.raises(RuntimeError, match="interrupt withdrawal"),
+    ):
+        async with session.begin():
+            await revise.handle(command)
+
+    async with session.begin():
+        assert await store.load_many([member, stream]) == before
+        assert await journal.latest_position("11") == start
+        assert await session.scalar(select(OutboxMessageModel)) is None
+
+    async with session.begin():
+        await revise.handle(command)
+
+    async with session.begin():
+        await revise.handle(command)
+        after = await store.load(stream)
+        assert after[:-1] == before[stream]
+        withdrawal = after[-1]
+        assert isinstance(withdrawal, MemberEvidenceInvalidatedDomainEvent)
+        assert withdrawal.observation_id == repeated.observation_id
+        restored = MemberEvidenceAggregate.rehydrate(after)
+        assert restored.active == initial.active
+        assert restored.confirmed == {}
+        assert await journal.latest_position("11") == start + count
+        pending = await session.scalars(
+            select(OutboxMessageModel.event_id).with_for_update()
+        )
+        published = await outbox.to_publish()
+        assert {event.event_id for event in published} == set(pending)
+        assert len(published) == count
+
+
+@pytest.mark.parametrize(
+    "confirm_first", [True, False], ids=["confirm-first", "retract-first"]
+)
+async def test_presence_racing_with_retraction(
+    queue_request: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    confirm_first: bool,
+) -> None:
+    repeated, command = await _prepare_pending_presence(queue_request, member_observed)
+    session = await queue_request.get(AsyncSession)
+    store = await queue_request.get(EventStore)
+    journal = await queue_request.get(MemberHistoryReader)
+    revise = await queue_request.get(ReviseMemberHistoryCommandHandler)
+    retry = await queue_request.get(TransactionRetry)
+
+    async with session.begin():
+        member = await store.find_stream(MEMBER)
+        stream = await store.find_stream(
+            replace(MEMBER, aggregate_type=AggregateType.MEMBER_EVIDENCE)
+        )
+        assert member is not None
+        assert stream is not None
+        (original,) = await store.load(stream)
+        start = await journal.latest_position("11")
+        facts = [
+            event.id
+            for event in await store.load(member)
+            if isinstance(event, GuildMemberFactDomainEvent)
+        ]
+
+    async def retract() -> None:
+        async with session.begin():
+            await revise.handle(command)
+
+    async with (
+        create_container(engine_provider(migration_engine)) as app,
+        app() as request,
+    ):
+        processor = await request.get(EvidenceInboxProcessor)
+        delayed = store if confirm_first else await request.get(EventStore)
+        save = delayed.save_batch
+        ready = asyncio.Event()
+        committed = asyncio.Event()
+
+        async def pause_before_write(
+            streams: list[StreamAppend], *, observation_id: UUID | None = None
+        ) -> list[SequenceEntry]:
+            ready.set()
+            await committed.wait()
+            return await save(streams, observation_id=observation_id)
+
+        async def confirm() -> None:
+            assert await processor.process_next() == MessageStatus.PROCESSED
+
+        async def withdraw() -> None:
+            await retry.run(retract)
+
+        first, second = (confirm, withdraw) if confirm_first else (withdraw, confirm)
+
+        with (
+            patch.object(delayed, "save_batch", side_effect=pause_before_write),
+            patch.object(delayed, "load", wraps=delayed.load) as reads,
+        ):
+            async with asyncio.timeout(30), asyncio.TaskGroup() as tasks:
+                tasks.create_task(second())
+                await ready.wait()
+                await first()
+                committed.set()
+
+            assert reads.await_args_list.count(call(stream)) >= 2
+
+    async with session.begin():
+        history = await store.load(stream)
+        assert history[0] == original
+        if confirm_first:
+            _, confirmation, withdrawal = history
+            assert isinstance(confirmation, MemberPresenceConfirmedDomainEvent)
+            assert (
+                confirmation.evidence.observation.observation_id
+                == repeated.observation_id
+            )
+            assert isinstance(withdrawal, MemberEvidenceInvalidatedDomainEvent)
+            assert withdrawal.observation_id == repeated.observation_id
+        else:
+            assert history == [original]
+
+        restored = MemberEvidenceAggregate.rehydrate(history)
+        assert restored.confirmed == {}
+        assert len(restored.active) == 1
+        assert len(await store.load(member)) == command.expected_version + len(facts)
+
+        end = await journal.latest_position("11")
+        assert end == start + len(facts)
+        rows = await journal.read_page("11", after=start, through=end, limit=len(facts))
+        assert [row.fact_id for row in rows] == facts
+        assert all(row.retracted for row in rows)
+        assert list(range(start + 1, end + 1)) == [row.stream_position for row in rows]
+        published = await session.scalars(select(OutboxMessageModel.event_id))
+        assert set(published) == {row.event_id for row in rows}

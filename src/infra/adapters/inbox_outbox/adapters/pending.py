@@ -2,19 +2,19 @@ from sqlalchemy import ColumnElement, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infra.adapters.inbox_outbox.message import MessageStatus
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 
 
-async def next_pending[T: (InboxMessageModel, OutboxMessageModel)](
+async def next_pending[T: (InboxDeliveryModel, OutboxMessageModel)](
     session: AsyncSession,
     model: type[T],
     *filters: ColumnElement[bool],
 ) -> T | None:
     key = (
-        InboxMessageModel.queue_key
-        if model is InboxMessageModel
-        else model.aggregate_id
+        InboxDeliveryModel.queue_key
+        if model is InboxDeliveryModel
+        else OutboxMessageModel.aggregate_id
     )
 
     aggregate = (model.source_context, model.aggregate_type, key)

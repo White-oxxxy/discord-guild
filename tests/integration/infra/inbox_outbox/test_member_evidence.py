@@ -30,7 +30,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
     ObservedMemberRoles,
 )
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
 
@@ -92,8 +92,9 @@ async def test_nonadjacent_add_requires_all_intervening_positions(
     session = await queue_request.get(AsyncSession)
     async with manager.transaction():
         status = await session.scalar(
-            select(InboxMessageModel.status).where(
-                InboxMessageModel.event_id == first.event_id
+            select(InboxDeliveryModel.status).where(
+                InboxDeliveryModel.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.event_id == first.event_id,
             )
         )
         assert status == MessageStatus.PENDING
@@ -239,7 +240,9 @@ async def test_old_rejection_can_wait_for_missing_predecessor(
 
     async with manager.transaction():
         row = await session.scalar(
-            select(InboxMessageModel).where(InboxMessageModel.event_id == left.event_id)
+            select(InboxDeliveryModel).where(
+                InboxDeliveryModel.event_id == left.event_id
+            )
         )
         assert row is not None
         row.retry_key = None

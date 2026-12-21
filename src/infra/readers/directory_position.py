@@ -71,6 +71,7 @@ class SQLAlchemyDirectoryPositionReader(DirectoryPositionReader):
             select(func.count())
             .select_from(receipt)
             .where(
+                receipt.command_applied,
                 receipt.guild_id == guild_id,
                 receipt.stream_position > Decimal(after),
                 receipt.stream_position < Decimal(before),
@@ -99,6 +100,7 @@ class SQLAlchemyDirectoryPositionReader(DirectoryPositionReader):
             .where(
                 audit.guild_id == guild_id,
                 audit.user_id == user_id,
+                receipt.command_applied,
                 receipt.guild_id == guild_id,
                 receipt.event_type == "guild.member_audit.observed",
                 receipt.stream_position > Decimal(after),
@@ -119,6 +121,7 @@ class SQLAlchemyDirectoryPositionReader(DirectoryPositionReader):
         statement = (
             select(receipt.stream_position)
             .where(
+                receipt.command_applied,
                 receipt.guild_id == guild_id,
                 receipt.event_type == event_type,
                 receipt.entity_id == entity_id,

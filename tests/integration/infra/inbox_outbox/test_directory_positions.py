@@ -43,7 +43,7 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.models.directory import DirectoryObservationModel
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update, role_update
 
@@ -609,8 +609,9 @@ async def test_late_join_rollback_leaves_position_open_for_retry(
         assert await journal.latest_position("11") == position
         assert await session.scalar(count) == before
         status = await session.scalar(
-            select(InboxMessageModel.status).where(
-                InboxMessageModel.event_id == late.event_id
+            select(InboxDeliveryModel.status).where(
+                InboxDeliveryModel.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.event_id == late.event_id,
             )
         )
         assert status == MessageStatus.PENDING

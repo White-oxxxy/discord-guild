@@ -28,7 +28,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.projections.member_audit import MemberAuditProjection
@@ -228,7 +228,7 @@ async def test_rollback_audit_and_retry(
         assert await store.find_stream(AUDIT) is None
         assert await session.scalar(select(MemberAuditEvidenceModel)) is None
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
 
@@ -272,7 +272,7 @@ async def test_failure_during_audit_linking_leaves_inbox_pending(
     async with manager.transaction():
         assert await store.find_stream(AUDIT) is None
         assert (
-            await session.scalar(select(InboxMessageModel.status))
+            await session.scalar(select(InboxDeliveryModel.status))
             == MessageStatus.PENDING
         )
 

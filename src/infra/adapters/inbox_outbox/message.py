@@ -15,6 +15,7 @@ from src.domain.uuid7 import uuid7_native
 class InboxSubscription(StrEnum):
     COMMAND = "command"
     PROJECTION = "projection"
+    EVIDENCE = "evidence"
 
 
 class MessageStatus(StrEnum):

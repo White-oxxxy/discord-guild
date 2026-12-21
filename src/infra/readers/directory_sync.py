@@ -10,9 +10,11 @@ from src.application.ports.readers.directory_sync.reader import (
     DirectorySyncReader,
 )
 from src.domain.values.directory_sync.base import DirectorySyncObservation
-from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.db.models.directory import DirectoryObservationModel
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
+
+_APPLIED_STATUSES = (MessageStatus.PROCESSING, MessageStatus.PROCESSED)
 
 
 @dataclass(
@@ -28,12 +30,16 @@ class SQLAlchemyDirectorySyncReader(DirectorySyncReader):
         inbox = InboxMessageModel
         statement = (
             select(inbox.payload["sync_id"].as_string())
-            .join(receipt, receipt.event_id == inbox.event_id)
+            .select_from(receipt)
+            .join(InboxDeliveryModel, InboxDeliveryModel.event_id == receipt.event_id)
+            .join(inbox, inbox.event_id == InboxDeliveryModel.event_id)
             .where(
+                receipt.command_applied,
                 receipt.guild_id == guild_id,
                 receipt.stream_position.between(Decimal(first), Decimal(through)),
                 receipt.event_type == "guild.directory_sync.observed",
-                inbox.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.status.in_(_APPLIED_STATUSES),
                 inbox.payload["status"].as_string() == "completed",
             )
             .order_by(receipt.stream_position)
@@ -62,10 +68,14 @@ class SQLAlchemyDirectorySyncReader(DirectorySyncReader):
                 func.count(receipt.entity_id.distinct()).filter(valid),
                 func.count().filter(~valid),
             )
-            .join(inbox, inbox.event_id == receipt.event_id)
+            .select_from(receipt)
+            .join(InboxDeliveryModel, InboxDeliveryModel.event_id == receipt.event_id)
+            .join(inbox, inbox.event_id == InboxDeliveryModel.event_id)
             .where(
+                receipt.command_applied,
                 receipt.guild_id == start.guild_id.value,
-                inbox.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.subscription == InboxSubscription.COMMAND,
+                InboxDeliveryModel.status.in_(_APPLIED_STATUSES),
                 inbox.payload["action"].as_string() == "snapshot",
                 inbox.payload["sync_id"].as_string() == str(start.sync_id),
             )
@@ -97,11 +107,14 @@ class SQLAlchemyDirectorySyncReader(DirectorySyncReader):
             )
             .select_from(receipt)
             .outerjoin(
-                inbox,
-                (inbox.event_id == receipt.event_id)
-                & (inbox.subscription == InboxSubscription.COMMAND),
+                InboxDeliveryModel,
+                (InboxDeliveryModel.event_id == receipt.event_id)
+                & (InboxDeliveryModel.subscription == InboxSubscription.COMMAND)
+                & InboxDeliveryModel.status.in_(_APPLIED_STATUSES),
             )
+            .outerjoin(inbox, inbox.event_id == InboxDeliveryModel.event_id)
             .where(
+                receipt.command_applied,
                 receipt.guild_id == start.guild_id.value,
                 receipt.event_type == "guild.member.observed",
                 position > Decimal(start.stream_position),

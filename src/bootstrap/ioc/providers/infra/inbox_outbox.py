@@ -6,12 +6,18 @@ from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdap
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    EvidenceInboxProcessor,
+    InboxProcessor,
+)
 from src.infra.adapters.inbox_outbox.processors.review import RejectedCommandReview
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.adapters.observations.directory_sync.handler import (
     DirectorySyncObservedHandler,
+)
+from src.infra.adapters.observations.member.evidence import (
+    MemberEvidenceObservedHandler,
 )
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
 from src.infra.adapters.observations.member_audit.handler import (
@@ -25,6 +31,7 @@ from src.infra.projections.directory import DirectoryPositionProjection
 class InboxOutboxProvider(Provider):
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
+    member_evidence = provide(MemberEvidenceObservedHandler, scope=Scope.REQUEST)
     member_observed = provide(MemberObservedHandler, scope=Scope.REQUEST)
     directory_sync_observed = provide(DirectorySyncObservedHandler, scope=Scope.REQUEST)
     member_audit_observed = provide(MemberAuditObservedHandler, scope=Scope.REQUEST)
@@ -49,3 +56,13 @@ class InboxOutboxProvider(Provider):
             subscription=InboxSubscription.COMMAND,
             _retry=retry,
         )
+
+    @provide(scope=Scope.REQUEST)
+    def evidence_processor(
+        self,
+        inbox: Inbox,
+        manager: TransactionalManager,
+        handler: MemberEvidenceObservedHandler,
+        retry: TransactionRetry,
+    ) -> EvidenceInboxProcessor:
+        return EvidenceInboxProcessor(inbox, manager, handler.handle, _retry=retry)

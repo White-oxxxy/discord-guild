@@ -35,7 +35,10 @@ from src.infra.adapters.observations.member_audit.handler import (
     MemberAuditObservedHandler,
 )
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
-from src.infra.projections.directory import DirectoryPositionProjection
+from src.infra.projections.directory import (
+    DirectoryDelivery,
+    DirectoryPositionProjection,
+)
 
 
 @dataclass(
@@ -69,12 +72,16 @@ class DirectoryObservationHandler:
 
         self._metadata.validate_metadata(event)
 
-        if await self._positions.already_applied(event):
+        order = await self._positions.delivery_order(event)
+
+        if order is DirectoryDelivery.DUPLICATE:
             return
 
         match event:
             case GuildMemberObservedIntegrationEvent():
-                await self._member.handle(event)
+                await self._member.handle(
+                    event, confirm_presence=order is DirectoryDelivery.SECOND
+                )
 
             case GuildDirectorySyncObservedIntegrationEvent():
                 await self._directory_sync.handle(event)

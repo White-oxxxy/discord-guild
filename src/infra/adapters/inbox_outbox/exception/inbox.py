@@ -67,3 +67,16 @@ class InboxMessageRejectedException(InboxException):
     @property
     def message(self) -> str:
         return f"Inbox message {self.event_id} rejected"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InboxMessageConflictException(InboxException):
+    event_id: UUID
+
+    @property
+    def message(self) -> str:
+        return f"Conflicting content for inbox event {self.event_id}"

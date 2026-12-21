@@ -72,6 +72,7 @@ async def test_reject_invalid_observation(
 
     store = AsyncMock()
     handler = MemberObservedHandler(
+        _confirm=AsyncMock(),
         _factory=factory,
         _observe=ObserveGuildMemberCommandHandler(
             _observations=MemberObservationFactory(),

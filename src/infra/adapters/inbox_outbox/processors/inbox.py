@@ -71,3 +71,10 @@ class InboxProcessor:
                 )
 
         return MessageStatus.PROCESSED
+
+
+@dataclass
+class EvidenceInboxProcessor(InboxProcessor):
+    subscription: InboxSubscription = field(
+        default=InboxSubscription.EVIDENCE, init=False
+    )

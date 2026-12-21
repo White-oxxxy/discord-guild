@@ -1,5 +1,8 @@
 from dataclasses import dataclass
 
+from src.application.command.member.confirm_member_presence.handler import (
+    ConfirmMemberPresenceHandler,
+)
 from src.application.command.member.exception import CommandHandlerMemberException
 from src.application.command.member.observe_guild_member.exception import (
     MissingMemberTransitionException,
@@ -27,12 +30,18 @@ def member_retry_key(guild_id: str, position: int) -> str:
 class MemberObservedHandler:
     _factory: MemberCommandFactory
     _observe: ObserveGuildMemberCommandHandler
+    _confirm: ConfirmMemberPresenceHandler
 
-    async def handle(self, event: BaseIntegrationEvent) -> None:
+    async def handle(
+        self, event: BaseIntegrationEvent, *, confirm_presence: bool = False
+    ) -> None:
         command = self._factory.to_command(event)
 
         try:
             await self._observe.handle(command)
+
+            if confirm_presence:
+                await self._confirm.handle(command)
 
         except MissingMemberTransitionException as err:
             raise InboxMessageRejectedException(

@@ -26,7 +26,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.inbox import InboxMessageModel
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
 
@@ -157,14 +157,14 @@ async def test_retry_rollback_and_unresolved_gap_stop(
     with pytest.raises(RuntimeError, match="interrupted"):
         await interrupted.process_next()
 
-    query = select(InboxMessageModel.status, InboxMessageModel.retry_key).where(
-        InboxMessageModel.event_id == left.event_id
+    query = select(InboxDeliveryModel.status, InboxDeliveryModel.retry_key).where(
+        InboxDeliveryModel.event_id == left.event_id
     )
     async with manager.transaction():
         assert (
             await session.scalar(
-                select(InboxMessageModel.status).where(
-                    InboxMessageModel.event_id == other.event_id
+                select(InboxDeliveryModel.status).where(
+                    InboxDeliveryModel.event_id == other.event_id
                 )
             )
             == MessageStatus.PENDING

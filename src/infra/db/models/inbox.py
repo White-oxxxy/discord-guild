@@ -5,10 +5,11 @@ from datetime import (
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Computed, FetchedValue, Index, UniqueConstraint
+from sqlalchemy import ForeignKey, Index, UniqueConstraint
 from sqlalchemy.orm import (
     Mapped,
     mapped_column,
+    relationship,
 )
 from sqlalchemy.sql.sqltypes import (
     JSON,
@@ -18,12 +19,33 @@ from sqlalchemy.sql.sqltypes import (
 
 from src.domain.uuid7 import uuid7_native
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.db.models.base import TimedBaseModel
+from src.infra.db.models.base import BaseModel, TimedBaseModel
 
 
-class InboxMessageModel(TimedBaseModel):
-    __tablename__ = "inbox"
-    __mapper_args__ = {"eager_defaults": False}
+class InboxMessageModel(BaseModel):
+    __tablename__ = "inbox_messages"
+
+    event_id: Mapped[UUID] = mapped_column(primary_key=True)
+    event_type: Mapped[str] = mapped_column(nullable=False)
+    event_version: Mapped[int] = mapped_column(
+        nullable=False,
+        default=1,
+        server_default="1",
+    )
+    aggregate_id: Mapped[str] = mapped_column(nullable=False)
+    aggregate_type: Mapped[str] = mapped_column(nullable=False)
+    aggregate_version: Mapped[int | None] = mapped_column(nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    source_context: Mapped[str] = mapped_column(nullable=False)
+    event_created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(UTC),
+        nullable=False,
+    )
+
+
+class InboxDeliveryModel(TimedBaseModel):
+    __tablename__ = "inbox_deliveries"
 
     id: Mapped[UUID] = mapped_column(
         primary_key=True,
@@ -37,29 +59,18 @@ class InboxMessageModel(TimedBaseModel):
             ],
             native_enum=False,
             create_constraint=True,
-            name="ck_inbox_subscription",
+            name="ck_inbox_delivery_subscription",
         )
     )
-    event_id: Mapped[UUID] = mapped_column(nullable=False)
-    event_type: Mapped[str] = mapped_column(nullable=False)
-    event_version: Mapped[int] = mapped_column(
-        nullable=False,
-        default=1,
-        server_default="1",
-    )
-    aggregate_id: Mapped[str] = mapped_column(nullable=False)
-    aggregate_type: Mapped[str] = mapped_column(nullable=False)
-    aggregate_version: Mapped[int | None] = mapped_column(nullable=True)
-    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
-    source_context: Mapped[str] = mapped_column(nullable=False)
+    event_id: Mapped[UUID] = mapped_column(ForeignKey("inbox_messages.event_id"))
+    message: Mapped[InboxMessageModel] = relationship(lazy="selectin", viewonly=True)
+    source_context: Mapped[str] = mapped_column()
+    aggregate_type: Mapped[str] = mapped_column()
+    queue_key: Mapped[str] = mapped_column()
+    event_created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     status: Mapped[MessageStatus] = mapped_column(
         Enum(MessageStatus, name="inbox_message_status"),
         default=MessageStatus.PENDING,
-        nullable=False,
-    )
-    event_created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True),
-        default=lambda: datetime.now(UTC),
         nullable=False,
     )
     processed_at: Mapped[datetime | None] = mapped_column(
@@ -67,14 +78,7 @@ class InboxMessageModel(TimedBaseModel):
         nullable=True,
     )
 
-    retry_key: Mapped[str | None] = mapped_column(server_default=FetchedValue())
-    queue_key: Mapped[str] = mapped_column(
-        Computed(
-            "CASE WHEN subscription = 'command' AND aggregate_type = 'DiscordObservation' "
-            "THEN coalesce(payload->>'guild_id', aggregate_id) ELSE aggregate_id END",
-            persisted=True,
-        )
-    )
+    retry_key: Mapped[str | None] = mapped_column()
 
     __table_args__ = (
         Index(

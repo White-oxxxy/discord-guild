@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from typing import Literal
 
 import pytest
 
@@ -10,6 +11,7 @@ from src.infra.adapters.inbox_outbox.exception.integration import (
 )
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper, OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.subscriptions import InboxSubscriptionPolicy
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
     ObservedMemberRoles,
@@ -43,7 +45,11 @@ def test_inbox_round_trip(
     assert model.event_created_at == event.accurate_at
     assert "subscription" not in model.payload
     assert "event_id" not in model.payload
-    assert incoming.to_event(InboxMessageModelConvertor.from_orm(model)) == event
+    delivery = InboxMessageModelConvertor.to_delivery(message)
+    delivery.message = model
+    assert (
+        incoming.to_event(InboxMessageModelConvertor.from_delivery(delivery)) == event
+    )
 
 
 def test_outbox_round_trip(
@@ -163,3 +169,24 @@ def test_coverage_mapper_rejects_mixed_timestamps(
     ):
         with pytest.raises(IntegrationEventConversionException):
             incoming.to_message(event, subscription=InboxSubscription.COMMAND)
+
+
+@pytest.mark.parametrize("action", ["add", "update", "snapshot", "remove"])
+def test_evidence_subscription_targets_only_join_observations(
+    member_observed: GuildMemberObservedIntegrationEvent,
+    action: Literal["add", "update", "snapshot", "remove"],
+) -> None:
+    command = InboxSubscription.COMMAND
+    projection = InboxSubscription.PROJECTION
+    evidence = InboxSubscription.EVIDENCE
+    subscriptions = InboxSubscriptionPolicy.subscriptions
+    event = replace(
+        member_observed, action=action, joined_at=member_observed.observed_at
+    )
+
+    assert subscriptions(event, command) == (
+        (command,) if action == "remove" else (command, evidence)
+    )
+    assert subscriptions(replace(event, joined_at=None), command) == (command,)
+    assert subscriptions(event, projection) == (projection,)
+    assert subscriptions(event, evidence) == (evidence,)
