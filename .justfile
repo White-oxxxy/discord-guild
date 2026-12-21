@@ -31,6 +31,9 @@ history:
 current:
     uv run --locked alembic current
 
+metrics-exporter:
+    uv run --locked python -m src.bootstrap.metrics_exporter
+
 scheduler:
     uv run --locked taskiq scheduler src.bootstrap.taskiq.scheduler:create_scheduler
 
