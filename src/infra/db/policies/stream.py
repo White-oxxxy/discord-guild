@@ -3,6 +3,8 @@ from src.domain.event.directory_sync import GuildDirectorySyncDomainEvent
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event.member import GuildMemberDomainEvent
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.event.member_evidence import MemberEvidenceDomainEvent
+from src.domain.event.member_reconciliation import MemberReconciliationDomainEvent
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event.role import GuildRoleDomainEvent
 from src.domain.event_store.base import AggregateType, StreamKey
@@ -27,6 +29,20 @@ class StreamKeyPolicy:
                     aggregate_type=AggregateType.GUILD_MEMBER,
                     guild_id=key.guild_id.value,
                     entity_id=key.user_id.value,
+                )
+
+            case MemberEvidenceDomainEvent():
+                return StreamKey(
+                    aggregate_type=AggregateType.MEMBER_EVIDENCE,
+                    guild_id=event.key.guild_id.value,
+                    entity_id=event.key.user_id.value,
+                )
+
+            case MemberReconciliationDomainEvent():
+                return StreamKey(
+                    aggregate_type=AggregateType.MEMBER_RECONCILIATION,
+                    guild_id=event.key.guild_id.value,
+                    entity_id=str(event.decision_id),
                 )
 
             case GuildDirectorySyncDomainEvent():

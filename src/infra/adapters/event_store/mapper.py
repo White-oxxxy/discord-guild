@@ -3,6 +3,12 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from src.domain.aggregates.member.exception import InvalidFactRevisionException
+from src.domain.aggregates.member_reconciliation.base import (
+    MemberReconciliationAggregate,
+)
+from src.domain.aggregates.member_reconciliation.exception import (
+    MemberReconciliationAggregateException,
+)
 from src.domain.event.base import DomainEvent
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event_store.base import AggregateType
@@ -79,6 +85,12 @@ class DomainEventModelMapper:
                 )
 
             except InvalidFactRevisionException as err:
+                raise CorruptedStreamException() from err
+
+        if events and aggregate_type == AggregateType.MEMBER_RECONCILIATION:
+            try:
+                MemberReconciliationAggregate.rehydrate(events)
+            except MemberReconciliationAggregateException as err:
                 raise CorruptedStreamException() from err
 
         return events

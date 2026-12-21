@@ -1,4 +1,5 @@
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -134,6 +135,7 @@ class EventStore(ABC):
         self,
         streams: list[StreamAppend],
         *,
+        expected_versions: Mapping[StreamKey, AggregateVersion] | None = None,
         observation_id: UUID | None = None,
     ) -> list[SequenceEntry]:
         raise NotImplementedError()

@@ -1,5 +1,6 @@
 import logging
 from collections import defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from itertools import batched, groupby
 from typing import override
@@ -11,9 +12,16 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.domain.aggregates.member.exception import InvalidFactRevisionException
+from src.domain.aggregates.member_reconciliation.base import (
+    MemberReconciliationAggregate,
+)
+from src.domain.aggregates.member_reconciliation.exception import (
+    MemberReconciliationAggregateException,
+)
 from src.domain.event.base import DomainEvent
 from src.domain.event.history import HistoryDomainEvent
 from src.domain.event.member import MemberFactRevisionDomainEvent
+from src.domain.event.member_reconciliation import MemberReconciliationDomainEvent
 from src.domain.event_store.base import (
     EventStore,
     SequenceEntry,
@@ -250,6 +258,7 @@ class SQLAlchemyEventStoreAdapter(EventStore):
         self,
         streams: list[StreamAppend],
         *,
+        expected_versions: Mapping[StreamKey, AggregateVersion] | None = None,
         observation_id: UUID | None = None,
     ) -> list[SequenceEntry]:
         saved: list[tuple[DomainEvent, DomainEventModel]] = []
@@ -293,12 +302,18 @@ class SQLAlchemyEventStoreAdapter(EventStore):
             )
 
         if not saved:
+            if expected_versions:
+                await self._guard_versions(expected_versions)
+
             return []
 
-        await self._validate_revisions(streams)
+        await self._validate_appends(streams)
 
         with LogContext(operation="event_store.save", observation_id=observation_id):
             try:
+                if expected_versions:
+                    await self._guard_versions(expected_versions)
+
                 for increment, expected in versions.items():
                     for batch in batched(expected, 500):
                         await self._advance_versions(batch, increment)
@@ -306,7 +321,8 @@ class SQLAlchemyEventStoreAdapter(EventStore):
                 self._session.add_all(model for _, model in saved)
                 await self._session.flush()
 
-                await self._member_roles.apply([event for event, _ in saved])
+                events = [event for event, _ in saved]
+                await self._member_roles.apply(events)
 
                 for stream in streams:
                     if stream.events:
@@ -336,12 +352,15 @@ class SQLAlchemyEventStoreAdapter(EventStore):
 
             return entries
 
-    async def _validate_revisions(self, streams: list[StreamAppend]) -> None:
+    async def _validate_appends(self, streams: list[StreamAppend]) -> None:
         revised = {
             stream.events[0].aggregate_id: stream
             for stream in streams
             if any(
-                isinstance(event, MemberFactRevisionDomainEvent)
+                isinstance(
+                    event,
+                    (MemberFactRevisionDomainEvent, MemberReconciliationDomainEvent),
+                )
                 for event in stream.events
             )
         }
@@ -357,13 +376,59 @@ class SQLAlchemyEventStoreAdapter(EventStore):
             if len(history) != stream.expected_version.value:
                 raise OptimisticLockException()
 
+            combined = [*history, *stream.events]
+
             try:
-                MemberHistoryValidator.validate_references(
-                    [*history, *stream.events],
-                    stored_version=len(history),
-                )
-            except InvalidFactRevisionException as error:
+                if isinstance(stream.events[0], MemberReconciliationDomainEvent):
+                    MemberReconciliationAggregate.rehydrate(combined)
+                else:
+                    MemberHistoryValidator.validate_references(
+                        combined, stored_version=len(history)
+                    )
+            except (
+                InvalidFactRevisionException,
+                MemberReconciliationAggregateException,
+            ) as error:
                 raise InvalidEventBatchException() from error
+
+    async def _guard_versions(
+        self,
+        expected_versions: Mapping[StreamKey, AggregateVersion],
+    ) -> None:
+        stream = AggregateStreamModel
+
+        for batch in batched(expected_versions.items(), 500):
+            expected = []
+
+            for key, version in batch:
+                if version.value == 0:
+                    await self.get_or_create_stream(key)
+
+                expected.append(
+                    (
+                        key.aggregate_type.value,
+                        self._streams.encode_key(key),
+                        version.value,
+                    )
+                )
+
+            statement = (
+                update(stream)
+                .where(
+                    tuple_(
+                        stream.aggregate_type, stream.stream_key, stream.current_version
+                    ).in_(expected)
+                )
+                .values(
+                    current_version=stream.current_version, updated_at=stream.updated_at
+                )
+                .returning(stream.aggregate_id)
+                .execution_options(synchronize_session=False)
+            )
+            matched = await self._session.scalars(statement)
+
+            if len(matched.all()) != len(batch):
+                raise OptimisticLockException()
 
     async def _advance_versions(
         self,

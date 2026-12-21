@@ -17,12 +17,29 @@ from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberJoinTimeObservedDomainEvent,
+    MemberPresenceConfirmedDomainEvent,
+)
+from src.domain.event.member_reconciliation import (
+    MemberReassessmentOpenedDomainEvent,
+    MemberReassessmentTriggeredDomainEvent,
+    MemberReconciliationDomainEvent,
+    MemberReconciliationEvidenceAddedDomainEvent,
+    MemberReconciliationFinishedDomainEvent,
+    MemberReconciliationOpenedDomainEvent,
+    MemberReconciliationRejectedDomainEvent,
+)
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event.role import GuildRoleDomainEvent, GuildRoleStateDomainEvent
+from src.domain.uuid7 import uuid7_native
+from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.coverage.base import (
     CoverageKey,
     HistoryCheckpoint,
@@ -33,6 +50,12 @@ from src.domain.values.entity import EntityIdValue
 from src.domain.values.guild import GuildDiscordIdValue
 from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.member.base import Delivery, MemberAuditEntry, MemberKey, Source
+from src.domain.values.member.reconciliation import (
+    MemberJoinEvidence,
+    MemberReconciliationReference,
+    MemberRevisionProposal,
+    RevisionAction,
+)
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.domain.values.role import RoleDiscordIdValue
 from src.domain.values.user import UserDiscordIdValue
@@ -107,6 +130,101 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
     observed = observation(key, 1)
     membership_id = uuid4()
 
+    if issubclass(event_class, MemberReconciliationDomainEvent):
+        decision_id = uuid7_native()
+
+        if issubclass(event_class, MemberReassessmentTriggeredDomainEvent):
+            return event_class(
+                aggregate_id=aggregate_id,
+                key=key,
+                decision_id=decision_id,
+                reference=_reference(),
+            )
+
+        if issubclass(event_class, MemberReconciliationOpenedDomainEvent):
+            proposal = MemberRevisionProposal(
+                fact_id=membership_id,
+                expected_version=AggregateVersion(7),
+                action=RevisionAction.CORRECT,
+                occurred_at=observed.observed_at,
+                evidence_ids=frozenset({observed.observation_id, uuid4()}),
+            )
+
+            if issubclass(event_class, MemberReassessmentOpenedDomainEvent):
+                return event_class(
+                    aggregate_id=aggregate_id,
+                    key=key,
+                    decision_id=decision_id,
+                    proposal=proposal,
+                    reference=_reference(),
+                )
+
+            return event_class(
+                aggregate_id=aggregate_id,
+                key=key,
+                decision_id=decision_id,
+                proposal=proposal,
+            )
+
+        if issubclass(event_class, MemberReconciliationEvidenceAddedDomainEvent):
+            return event_class(
+                aggregate_id=aggregate_id,
+                key=key,
+                decision_id=decision_id,
+                evidence_id=observed.observation_id,
+            )
+
+        if issubclass(event_class, MemberReconciliationFinishedDomainEvent):
+            if issubclass(event_class, MemberReconciliationRejectedDomainEvent):
+                return event_class(
+                    aggregate_id=aggregate_id,
+                    key=key,
+                    decision_id=decision_id,
+                    decided_at=observed.observed_at,
+                    review_version=AggregateVersion(2),
+                    evidence_version=AggregateVersion(3),
+                    reason="fact_not_active",
+                )
+
+            return event_class(
+                aggregate_id=aggregate_id,
+                key=key,
+                decision_id=decision_id,
+                decided_at=observed.observed_at,
+                review_version=AggregateVersion(2),
+                evidence_version=AggregateVersion(3),
+            )
+
+    if issubclass(event_class, MemberJoinTimeObservedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            key=key,
+            evidence=MemberJoinEvidence(
+                observation=observed,
+                joined_at=observed.observed_at,
+            ),
+        )
+
+    if issubclass(event_class, MemberPresenceConfirmedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            key=key,
+            membership_id=membership_id,
+            original_observation_id=uuid4(),
+            evidence=MemberJoinEvidence(
+                observation=observed,
+                joined_at=observed.observed_at,
+            ),
+        )
+
+    if issubclass(event_class, MemberEvidenceInvalidatedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            key=key,
+            observation_id=observed.observation_id,
+            reason="incorrect_source",
+        )
+
     if issubclass(event_class, GuildMemberAuditObservedDomainEvent):
         return event_class(
             aggregate_id=aggregate_id,
@@ -162,6 +280,16 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
             occurred_at=observed.observed_at,
         )
 
+    if issubclass(event_class, MemberFactTimeRevokedDomainEvent):
+        return event_class(
+            aggregate_id=aggregate_id,
+            membership_id=membership_id,
+            observation=replace(observed, source=Source.RECONCILIATION),
+            fact_id=membership_id,
+            revision=3,
+            time_event_id=uuid7_native(),
+        )
+
     if issubclass(event_class, MemberFactRevisionDomainEvent):
         return event_class(
             aggregate_id=aggregate_id,
@@ -179,3 +307,11 @@ def make_event(event_class: type[HistoryDomainEvent]) -> HistoryDomainEvent:
         )
 
     raise ValueError(event_class)
+
+
+def _reference() -> MemberReconciliationReference:
+    return MemberReconciliationReference(
+        decision_id=uuid7_native(),
+        result_event_id=uuid7_native(),
+        trigger_event_id=uuid7_native(),
+    )

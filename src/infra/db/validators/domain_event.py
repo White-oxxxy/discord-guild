@@ -14,15 +14,34 @@ from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberJoinTimeObservedDomainEvent,
+    MemberPresenceConfirmedDomainEvent,
+)
+from src.domain.event.member_reconciliation import (
+    MemberReassessmentOpenedDomainEvent,
+    MemberReassessmentTriggeredDomainEvent,
+    MemberReconciliationDomainEvent,
+    MemberReconciliationEvidenceAddedDomainEvent,
+    MemberReconciliationFinishedDomainEvent,
+    MemberReconciliationRejectedDomainEvent,
+)
 from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event_store.base import DomainEventTypeMap
 from src.domain.validators.directory_sync import valid_failure_code, valid_item_count
 from src.domain.validators.discord_id import is_snowflake
-from src.domain.validators.values import require_position, require_utc, require_uuid
+from src.domain.validators.values import (
+    non_blank,
+    require_position,
+    require_utc,
+    require_uuid,
+)
 from src.domain.values.exception import ValueObjectException
 from src.domain.values.member.base import Source
 from src.domain.values.role import RoleDiscordIdValue
@@ -69,8 +88,73 @@ class DomainEventModelValidator:
             require_uuid(event.aggregate_id.value)
             require_utc(event.created_at)
 
-            if isinstance(event, GuildMemberDomainEvent):
+            if isinstance(event, MemberReconciliationDomainEvent):
+                require_uuid(event.decision_id)
+
+                if event.decision_id.version != 7:
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(
+                event,
+                (
+                    MemberReassessmentOpenedDomainEvent,
+                    MemberReassessmentTriggeredDomainEvent,
+                ),
+            ):
+                reference = event.reference
+
+                if any(
+                    identity.version != 7
+                    for identity in (
+                        reference.decision_id,
+                        reference.result_event_id,
+                        reference.trigger_event_id,
+                    )
+                ):
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(event, MemberReconciliationEvidenceAddedDomainEvent):
+                require_uuid(event.evidence_id)
+
+            if isinstance(event, MemberReconciliationFinishedDomainEvent):
+                require_utc(event.decided_at)
+
+                if event.review_version.value == 0:
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(
+                event, MemberReconciliationRejectedDomainEvent
+            ) and not non_blank(event.reason):
+                raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(event, MemberEvidenceInvalidatedDomainEvent):
+                require_uuid(event.observation_id)
+
+                if not non_blank(event.reason):
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(
+                event,
+                (MemberJoinTimeObservedDomainEvent, MemberPresenceConfirmedDomainEvent),
+            ) and (event.key != event.evidence.observation.key):
+                raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(event, MemberPresenceConfirmedDomainEvent):
+                require_uuid(event.original_observation_id)
+
+                if (
+                    event.original_observation_id
+                    == event.evidence.observation.observation_id
+                ):
+                    raise DomainEventConversionException(event_id=event.id)
+
+            if isinstance(
+                event, (GuildMemberDomainEvent, MemberPresenceConfirmedDomainEvent)
+            ):
                 require_uuid(event.membership_id)
+
+            if isinstance(event, MemberFactTimeRevokedDomainEvent):
+                require_uuid(event.time_event_id)
 
             if isinstance(event, MemberRoleEndingTimeConfirmedDomainEvent):
                 require_uuid(event.departure_fact_id)

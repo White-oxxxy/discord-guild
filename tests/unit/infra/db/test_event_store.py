@@ -17,20 +17,37 @@ from src.domain.event.member import (
     GuildMemberOpeningDomainEvent,
     GuildMemberProfileChangedDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
     MemberRoleRetractedDomainEvent,
     MembershipCorrectedDomainEvent,
 )
 from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberJoinTimeObservedDomainEvent,
+    MemberPresenceConfirmedDomainEvent,
+)
+from src.domain.event.member_reconciliation import (
+    MemberReassessmentOpenedDomainEvent,
+    MemberReassessmentTriggeredDomainEvent,
+    MemberReconciliationEvidenceAddedDomainEvent,
+    MemberReconciliationOpenedDomainEvent,
+    MemberReconciliationRejectedDomainEvent,
+)
 from src.domain.event.profile import DiscordProfileChangedDomainEvent
 from src.domain.event.role import (
     GuildRoleChangedDomainEvent,
     GuildRoleDeletedDomainEvent,
 )
-from src.domain.event_store.exception import EventNotRegisteredException
+from src.domain.event_store.exception import (
+    CorruptedStreamException,
+    EventNotRegisteredException,
+)
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.coverage.base import HistoryGap
+from src.domain.values.user import UserDiscordIdValue
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.db.convertors.contracts import HISTORY_EVENTS
 from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
@@ -78,6 +95,9 @@ def test_domain_event_round_trip(
     [
         (DiscordProfileChangedDomainEvent, "DiscordProfile", '["22"]'),
         (GuildMemberJoinedDomainEvent, "GuildMember", '["11","22"]'),
+        (MemberJoinTimeObservedDomainEvent, "MemberEvidence", '["11","22"]'),
+        (MemberPresenceConfirmedDomainEvent, "MemberEvidence", '["11","22"]'),
+        (MemberEvidenceInvalidatedDomainEvent, "MemberEvidence", '["11","22"]'),
         (GuildMemberAuditObservedDomainEvent, "GuildMemberAudit", '["11","55"]'),
         (GuildRoleChangedDomainEvent, "GuildRole", '["11","33"]'),
         (GuildRoleDeletedDomainEvent, "GuildRole", '["11","33"]'),
@@ -403,6 +423,122 @@ def test_invalid_revision_payload(
 ) -> None:
     model = event_models.to_orm(make_event(event_type))
     model.payload[field] = value
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+def test_reject_mismatched_evidence_key(event_models: DomainEventModelMapper) -> None:
+    event = make_event(MemberJoinTimeObservedDomainEvent)
+    model = event_models.to_orm(event)
+    model.payload["key"]["user_id"] = "33"
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("observation_id", str(UUID(int=0))),
+        ("reason", " "),
+    ],
+)
+def test_reject_invalid_evidence_invalidation(
+    event_models: DomainEventModelMapper, field: str, value: str
+) -> None:
+    model = event_models.to_orm(make_event(MemberEvidenceInvalidatedDomainEvent))
+    model.payload[field] = value
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize("field", ["original_observation_id", "membership_id"])
+def test_presence_requires_valid_identifiers(
+    event_models: DomainEventModelMapper, field: str
+) -> None:
+    model = event_models.to_orm(make_event(MemberPresenceConfirmedDomainEvent))
+    model.payload[field] = str(UUID(int=0))
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+def test_presence_cannot_reference_itself(event_models: DomainEventModelMapper) -> None:
+    model = event_models.to_orm(make_event(MemberPresenceConfirmedDomainEvent))
+    model.payload["original_observation_id"] = model.payload["evidence"]["observation"][
+        "observation_id"
+    ]
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+@pytest.mark.parametrize(
+    ("event_type", "field", "invalid"),
+    [
+        (MemberFactTimeRevokedDomainEvent, "time_event_id", str(UUID(int=0))),
+        (MemberReconciliationOpenedDomainEvent, "decision_id", str(uuid4())),
+        (MemberReconciliationEvidenceAddedDomainEvent, "evidence_id", str(UUID(int=0))),
+        (MemberReconciliationRejectedDomainEvent, "reason", " "),
+        (MemberReconciliationRejectedDomainEvent, "review_version", 0),
+        (MemberReconciliationRejectedDomainEvent, "evidence_version", -1),
+        (MemberReconciliationRejectedDomainEvent, "decided_at", "2026-01-01T00:00:00"),
+    ],
+)
+def test_invalid_stored_review_fields(
+    event_models: DomainEventModelMapper,
+    event_type: type[HistoryDomainEvent],
+    field: str,
+    invalid: object,
+) -> None:
+    model = event_models.to_orm(make_event(event_type))
+    model.payload[field] = invalid
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
+
+
+def test_stored_review_rejects_changed_member(
+    event_models: DomainEventModelMapper,
+) -> None:
+    opening = make_event(MemberReconciliationOpenedDomainEvent)
+    assert isinstance(opening, MemberReconciliationOpenedDomainEvent)
+    opening.aggregate_version = AggregateVersion(1)
+    added = MemberReconciliationEvidenceAddedDomainEvent(
+        aggregate_id=opening.aggregate_id,
+        aggregate_version=AggregateVersion(2),
+        key=replace(opening.key, user_id=UserDiscordIdValue("33")),
+        decision_id=opening.decision_id,
+        evidence_id=uuid4(),
+    )
+
+    with pytest.raises(CorruptedStreamException):
+        event_models.from_stream(
+            [event_models.to_orm(opening), event_models.to_orm(added)],
+            version=2,
+            aggregate_type="MemberReconciliation",
+            stream_key=json.dumps(
+                ["11", str(opening.decision_id)], separators=(",", ":")
+            ),
+        )
+
+
+@pytest.mark.parametrize(
+    "event_type",
+    [MemberReassessmentOpenedDomainEvent, MemberReassessmentTriggeredDomainEvent],
+)
+@pytest.mark.parametrize(
+    "field", ["decision_id", "result_event_id", "trigger_event_id"]
+)
+def test_invalid_reassessment_reference(
+    event_models: DomainEventModelMapper,
+    event_type: type[HistoryDomainEvent],
+    field: str,
+) -> None:
+    model = event_models.to_orm(make_event(event_type))
+    model.payload["reference"][field] = str(uuid4())
 
     with pytest.raises(DomainEventConversionException):
         event_models.from_orm(model)
