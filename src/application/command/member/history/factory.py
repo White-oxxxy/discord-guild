@@ -22,6 +22,7 @@ from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDeletedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
@@ -111,6 +112,7 @@ class MemberHistoryFactoryV1:
             raise CorruptedStreamException()
 
         occurred_at = original.occurred_at
+        time_event_id = original.id if occurred_at is not None else None
         evidence: list[UUID] = []
         retracted = False
 
@@ -138,6 +140,15 @@ class MemberHistoryFactoryV1:
                 (MemberFactCorrectedDomainEvent, MemberFactTimeConfirmedDomainEvent),
             ):
                 occurred_at = revision.occurred_at
+                time_event_id = revision.id
+
+            elif isinstance(revision, MemberFactTimeRevokedDomainEvent):
+                if time_event_id is None or revision.time_event_id != time_event_id:
+                    raise CorruptedStreamException()
+
+                occurred_at = None
+                time_event_id = None
+
             else:
                 retracted = True
 

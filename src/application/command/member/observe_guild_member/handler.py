@@ -34,10 +34,9 @@ from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
-    MemberFactTimeConfirmedDomainEvent,
+    MemberFactRevisionDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
-    MembershipCorrectedDomainEvent,
 )
 from src.domain.event_store.base import MEMBER_HISTORY, AggregateType, StreamKey
 from src.domain.factories.member import MemberEventFactory
@@ -59,18 +58,15 @@ def _opening_fact(
     if member.membership_id is None or member.joined_at is not None:
         return None
 
-    latest = None
+    revision = None
 
     for event in reversed(history):
         if (
-            isinstance(
-                event,
-                (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
-            )
+            revision is None
+            and isinstance(event, MemberFactRevisionDomainEvent)
             and event.fact_id == member.membership_id
-            and latest is None
         ):
-            latest = event
+            revision = event.revision
 
         if (
             isinstance(event, GuildMemberOpeningDomainEvent)
@@ -79,10 +75,8 @@ def _opening_fact(
             return MemberFact(
                 id=EntityIdValue(event.id),
                 origin=event,
-                revision=latest.revision if latest is not None else 1,
-                occurred_at=latest.occurred_at
-                if latest is not None
-                else event.occurred_at,
+                revision=revision or 1,
+                occurred_at=member.joined_at,
             )
 
     raise InvalidFactRevisionException()

@@ -21,9 +21,11 @@ from src.application.command.member.observe_guild_member.handler import (
 from src.application.command.member.validator import MemberCommandValidator
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
 from src.domain.event_store.base import EventStore
 from src.domain.factories.member import MemberEventFactory
-from src.domain.values.member.base import MemberKey
+from src.domain.factories.member_revision import MemberRevisionFactory
+from src.domain.values.member.base import MemberKey, Source
 from src.domain.values.profile.base import MemberProfile
 from tests.factories.history import observation, roles
 
@@ -178,3 +180,51 @@ def test_snapshot_requires_sync(command: ObserveGuildMemberCommand) -> None:
     for sync_id in (None, UUID(int=0)):
         with pytest.raises(InvalidObservationException):
             validator.validate(replace(snapshot, sync_id=sync_id))
+
+
+async def test_live_and_late_join_after_time_revocation(
+    command: ObserveGuildMemberCommand,
+    member: GuildMemberAggregate,
+    member_key: MemberKey,
+) -> None:
+    first = observation(member_key, 1)
+    opening = MemberEventFactory.opening(member.id, first, joined=False, joined_at=None)
+    member.observe(opening)
+    history = member.pull_events()
+    exact = first.observed_at
+    correction = MemberRevisionFactory.correction(
+        history, opening.id, observation(member_key, 2), occurred_at=exact
+    )
+    assert correction is not None
+    member.observe(correction)
+    history.extend(member.pull_events())
+
+    (revoked,) = MemberRevisionFactory.revoke_time(
+        history,
+        opening.id,
+        replace(observation(member_key, 3), source=Source.RECONCILIATION),
+        time_event_id=correction.id,
+    )
+    member.observe(revoked)
+    history.extend(member.pull_events())
+
+    resolver = LateMemberResolver(
+        _event_store=AsyncMock(),
+        _positions=AsyncMock(),
+        _validator=MemberCommandValidator(),
+    )
+    with pytest.raises(ObservationIdentityConflictException):
+        await resolver.resolve(
+            replace(command, stream_position=2, joined_at=exact), history
+        )
+
+    changes = ObserveGuildMemberCommandHandler._member_events(
+        replace(command, stream_position=4, joined_at=exact),
+        member,
+        observation(member_key, 4),
+        history,
+    )
+    (confirmation,) = changes
+    assert isinstance(confirmation, MemberFactTimeConfirmedDomainEvent)
+    assert confirmation.revision == revoked.revision + 1
+    assert confirmation.occurred_at == exact

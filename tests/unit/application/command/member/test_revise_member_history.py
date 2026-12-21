@@ -29,20 +29,35 @@ from src.application.command.member.revise_member_history.validator import (
 from src.application.command.member.validator import MemberCommandValidator
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberFactDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
 )
-from src.domain.event_store.base import MEMBER_HISTORY, EventStore, SequenceEntry
-from src.domain.event_store.exception import CorruptedStreamException
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberJoinTimeObservedDomainEvent,
+)
+from src.domain.event_store.base import (
+    MEMBER_HISTORY,
+    AggregateType,
+    EventStore,
+    SequenceEntry,
+)
+from src.domain.event_store.exception import (
+    CorruptedStreamException,
+    OptimisticLockException,
+)
 from src.domain.factories.member import MemberEventFactory
+from src.domain.factories.member_evidence import MemberEvidenceEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.uuid7 import uuid7_native
 from src.domain.validators.member import MemberHistoryValidator
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.member.base import MemberKey
+from src.domain.values.member.reconciliation import MemberJoinEvidence
 from tests.factories.history import observation, roles
 
 
@@ -109,7 +124,11 @@ def _entries(events: list[DomainEvent], start: int) -> list[SequenceEntry]:
 @pytest.fixture
 def store(history: list[DomainEvent]) -> AsyncMock:
     result = AsyncMock(spec=EventStore)
-    result.find_stream.return_value = history[0].aggregate_id
+    result.find_stream.side_effect = lambda key: (
+        history[0].aggregate_id
+        if key.aggregate_type == AggregateType.GUILD_MEMBER
+        else None
+    )
     result.load.side_effect = lambda stream: list(history)
 
     def save(
@@ -356,6 +375,7 @@ async def test_conflict_never_creates_stream_or_publishes(
         with pytest.raises(RevisionConflictException):
             await handler.handle(conflict)
 
+    store.find_stream.side_effect = None
     store.find_stream.return_value = None
     with pytest.raises(RevisionConflictException):
         await handler.handle(command)
@@ -614,3 +634,53 @@ async def test_complete_only_missing_role_endings_for_confirmed_departure(
     await handler.handle(decision)
 
     assert store.save.await_count == bus.publish.await_count == 2
+
+
+async def test_conflicting_withdrawal_does_not_publish_or_save_separately(
+    command: ReviseMemberHistoryCommand,
+    history: list[DomainEvent],
+    member_key: MemberKey,
+    store: AsyncMock,
+    handler: ReviseMemberHistoryCommandHandler,
+    bus: AsyncMock,
+) -> None:
+    opening = history[0]
+    assert isinstance(opening, GuildMemberFactDomainEvent)
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    original = MemberJoinEvidence(
+        observation=observation(member_key, 6),
+        joined_at=observation(member_key, 2).observed_at,
+    )
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id, key=member_key, evidence=original
+        )
+    )
+    confirmation = MemberEvidenceEventFactory.presence(
+        stream,
+        history,
+        membership_id=opening.id,
+        evidence=replace(original, observation=opening.observation),
+    )
+    assert confirmation is not None
+    stream.observe(confirmation)
+
+    store.find_stream.side_effect = [opening.aggregate_id, stream.id]
+    store.load.side_effect = [history, stream.pull_events()]
+    store.save_batch.side_effect = OptimisticLockException()
+
+    with pytest.raises(OptimisticLockException):
+        await handler.handle(replace(command, action="retract", occurred_at=None))
+
+    store.save.assert_not_awaited()
+    bus.publish.assert_not_awaited()
+    store.save_batch.assert_awaited_once()
+    member_batch, evidence_batch = store.save_batch.await_args.args[0]
+    assert member_batch.expected_version == history[-1].aggregate_version
+    assert evidence_batch.expected_version == stream.current_version
+    assert (
+        store.save_batch.await_args.kwargs["observation_id"] == command.observation_id
+    )
+    (withdrawal,) = evidence_batch.events
+    assert isinstance(withdrawal, MemberEvidenceInvalidatedDomainEvent)
+    assert withdrawal.observation_id == opening.observation.observation_id

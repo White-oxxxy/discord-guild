@@ -1,5 +1,5 @@
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import override
 
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
@@ -17,8 +17,16 @@ from src.application.command.observation import ObservationHandler
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.member.exception import InvalidFactRevisionException
-from src.domain.event_store.base import MEMBER_HISTORY, AggregateType, StreamKey
+from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
+from src.domain.event.base import DomainEvent
+from src.domain.event_store.base import (
+    MEMBER_HISTORY,
+    AggregateType,
+    StreamAppend,
+    StreamKey,
+)
 from src.domain.event_store.exception import CorruptedStreamException
+from src.domain.factories.member_evidence import MemberEvidenceEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 
 logger = logging.getLogger(__name__)
@@ -103,7 +111,27 @@ class ReviseMemberHistoryCommandHandler(ObservationHandler[ReviseMemberHistoryCo
             except InvalidFactRevisionException as error:
                 raise RevisionConflictException() from error
 
-            saved, entries = await self._save(command.observation_id, member)
+            withdrawal = None
+
+            if command.action == "retract":
+                withdrawal = await self._withdraw_presence(
+                    key, member, [*history, *revisions]
+                )
+
+            if withdrawal is None:
+                saved, entries = await self._save(command.observation_id, member)
+            else:
+                saved = member.pull_events()
+                entries = await self._event_store.save_batch(
+                    [
+                        StreamAppend(
+                            events=saved, expected_version=member.loaded_version
+                        ),
+                        withdrawal,
+                    ],
+                    observation_id=command.observation_id,
+                )
+
             journal = [
                 entry for entry in entries if entry.sequence_name == MEMBER_HISTORY
             ]
@@ -115,3 +143,44 @@ class ReviseMemberHistoryCommandHandler(ObservationHandler[ReviseMemberHistoryCo
 
             publications = MemberHistoryFactoryV1.from_entries(journal, history)
             await self._event_bus.publish(publications)
+
+    async def _withdraw_presence(
+        self,
+        key: StreamKey,
+        member: GuildMemberAggregate,
+        history: list[DomainEvent],
+    ) -> StreamAppend | None:
+        stream = await self._event_store.find_stream(
+            replace(key, aggregate_type=AggregateType.MEMBER_EVIDENCE)
+        )
+
+        if stream is None:
+            return None
+
+        events = await self._event_store.load(stream)
+
+        if not events:
+            return None
+
+        evidence = MemberEvidenceAggregate.rehydrate(events)
+
+        if evidence.id != stream or evidence.key != member.key:
+            raise CorruptedStreamException()
+
+        withdrawals = MemberEvidenceEventFactory.invalidations_after_retraction(
+            evidence,
+            history,
+            expected_member_version=member.current_version,
+            expected_evidence_version=evidence.loaded_version,
+        )
+
+        if not withdrawals:
+            return None
+
+        for event in withdrawals:
+            evidence.observe(event)
+
+        return StreamAppend(
+            events=evidence.pull_events(),
+            expected_version=evidence.loaded_version,
+        )

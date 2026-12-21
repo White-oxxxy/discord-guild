@@ -21,6 +21,7 @@ from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleRetractedDomainEvent,
     MembershipCorrectedDomainEvent,
     MembershipRetractedDomainEvent,
@@ -90,21 +91,24 @@ class LateMemberResolver:
         if command.joined_at is None:
             return None
 
-        joined_at = next(
-            (
-                event.occurred_at
-                for event in reversed(history)
-                if isinstance(
-                    event,
-                    (
-                        MemberFactTimeConfirmedDomainEvent,
-                        MembershipCorrectedDomainEvent,
-                    ),
-                )
-                and event.fact_id == member.membership_id
-            ),
-            member.joined_at,
-        )
+        joined_at = member.joined_at
+
+        for event in reversed(history):
+            if (
+                not isinstance(event, MemberFactRevisionDomainEvent)
+                or event.fact_id != member.membership_id
+            ):
+                continue
+
+            if isinstance(event, MemberFactTimeRevokedDomainEvent):
+                raise ObservationIdentityConflictException()
+
+            if isinstance(
+                event,
+                (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
+            ):
+                joined_at = event.occurred_at
+                break
 
         if command.joined_at == joined_at:
             return None
@@ -122,14 +126,18 @@ class LateMemberResolver:
         if command.joined_at is None:
             raise ObservationIdentityConflictException()
 
-        times = {
-            event.fact_id: event.occurred_at
-            for event in history
+        times = {}
+
+        for revision in history:
             if isinstance(
-                event,
+                revision,
                 (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
-            )
-        }
+            ):
+                times[revision.fact_id] = revision.occurred_at
+
+            elif isinstance(revision, MemberFactTimeRevokedDomainEvent):
+                times[revision.fact_id] = None
+
         withdrawn = {
             event.fact_id
             for event in history
@@ -147,7 +155,11 @@ class LateMemberResolver:
                 if (
                     isinstance(event, GuildMemberLeftDomainEvent)
                     and event.id not in withdrawn
-                    and command.joined_at <= times.get(event.id, event.effective_at)
+                    and command.joined_at
+                    <= (
+                        times.get(event.id, event.effective_at)
+                        or event.observation.observed_at
+                    )
                 ):
                     raise ObservationIdentityConflictException()
 
@@ -224,6 +236,7 @@ class LateMemberResolver:
                 event,
                 (
                     MemberFactCorrectedDomainEvent,
+                    MemberFactTimeRevokedDomainEvent,
                     MembershipRetractedDomainEvent,
                     MemberRoleRetractedDomainEvent,
                 ),
