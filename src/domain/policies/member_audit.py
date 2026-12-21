@@ -9,6 +9,7 @@ from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleRemovedDomainEvent,
     MemberRoleRetractedDomainEvent,
@@ -52,6 +53,12 @@ class MemberAuditPolicy:
 
                 continue
 
+            if isinstance(event, MemberFactTimeRevokedDomainEvent):
+                if event.observation.key == key:
+                    self._confirmed.pop(event.fact_id, None)
+
+                continue
+
             if isinstance(
                 event,
                 (MemberFactTimeConfirmedDomainEvent, MembershipCorrectedDomainEvent),
@@ -67,9 +74,12 @@ class MemberAuditPolicy:
             ):
                 continue
 
+            if event.occurred_at is not None:
+                self._confirmed[event.id] = event.occurred_at
+
             match event:
                 case GuildMemberOpeningDomainEvent():
-                    self._starts[event.membership_id] = event.effective_at
+                    self._starts[event.membership_id] = event.observation.observed_at
 
                 case GuildMemberLeftDomainEvent():
                     self._exits[event.membership_id] = event
@@ -135,7 +145,9 @@ class MemberAuditPolicy:
             return (departure,) if departure is not None else ()
 
         if departure is not None:
-            ended_at = self._confirmed.get(departure.id, departure.effective_at)
+            ended_at = self._confirmed.get(
+                departure.id, departure.observation.observed_at
+            )
 
             if entry.audit_created_at > ended_at:
                 return ()

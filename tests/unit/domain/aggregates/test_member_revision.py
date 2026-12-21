@@ -18,6 +18,7 @@ from src.domain.event.member import (
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.validators.member import MemberHistoryValidator
+from src.domain.validators.member_revision import MemberRevisionValidator
 from src.domain.values.member.base import MemberKey, Source
 from tests.factories.history import fact, observation, roles
 
@@ -600,6 +601,26 @@ def test_complete_role_endings_for_confirmed_departure(
         with pytest.raises(InvalidFactRevisionException):
             complete(history, target_id, decision, occurred_at=timestamp)
 
+    revoked = MemberRevisionFactory.revoke_time(
+        revised,
+        left.id,
+        replace(evidence, observation_id=uuid4()),
+        time_event_id=exit_time.id,
+    )
+    assert [event.fact_id for event in revoked] == [left.id, first.id, second.id]
+
+    for change in revoked:
+        member.observe(change)
+
+    revised.extend(member.pull_events())
+    revisions = MemberRevisionValidator(revised, stored_version=len(history))
+    assert revisions.times == {known.id: exact}
+    assert revisions.time_sources[known.id] == role_time
+
+    restored = GuildMemberAggregate.rehydrate(revised)
+    assert restored.last_observation == returned
+    assert restored.roles == roles("44")
+
 
 def test_conflicting_role_time_blocks_completion_until_assignment_retracted(
     member: GuildMemberAggregate, member_key: MemberKey
@@ -658,3 +679,189 @@ def test_conflicting_role_time_blocks_completion_until_assignment_retracted(
     MemberHistoryValidator.validate_references(
         [*history, *member.pull_events()], stored_version=len(history)
     )
+
+
+def test_revoke_join_time_preserves_membership_and_allows_new_confirmation(
+    member: GuildMemberAggregate, member_key: MemberKey
+) -> None:
+    first = observation(member_key, 10)
+    exact = observation(member_key, 3).observed_at
+    opening = MemberEventFactory.opening(member.id, first, joined=True, joined_at=exact)
+    member.observe(opening)
+    history = member.pull_events()
+    decision = replace(observation(member_key, 11), source=Source.RECONCILIATION)
+    revoke = MemberRevisionFactory.revoke_time
+
+    for invalid in (first, replace(decision, observation_id=first.observation_id)):
+        with pytest.raises(InvalidFactRevisionException):
+            revoke(history, opening.id, invalid, time_event_id=opening.id)
+
+    (revoked,) = revoke(history, opening.id, decision, time_event_id=opening.id)
+    assert revoked.revision == 2
+
+    member.observe(revoked)
+    history.extend(member.pull_events())
+    revisions = MemberRevisionValidator(history)
+    assert revisions.origin(opening.id) == opening
+    assert opening.occurred_at == exact
+    assert opening.id not in revisions.times
+
+    restored = GuildMemberAggregate.rehydrate(history)
+    assert restored.membership_id == opening.id
+    assert restored.joined_at is None
+    assert restored.opened_at == first.observed_at
+    assert restored.last_observation == first
+    assert restored.pull_events() == []
+
+    with pytest.raises(InvalidFactRevisionException):
+        revoke(history, opening.id, decision, time_event_id=opening.id)
+
+    confirmed = MemberRevisionFactory.correction(
+        history, opening.id, observation(member_key, 12), occurred_at=exact
+    )
+    assert confirmed is not None
+    assert confirmed.revision == 3
+    restored.observe(confirmed)
+    history.extend(restored.pull_events())
+    assert restored.joined_at == exact
+
+    later = replace(observation(member_key, 13), source=Source.RECONCILIATION)
+    with pytest.raises(InvalidFactRevisionException):
+        revoke(history, opening.id, later, time_event_id=opening.id)
+
+    with pytest.raises(InvalidFactRevisionException):
+        MemberHistoryValidator.validate_references(
+            [*history, replace(revoked, revision=4, observation=later)]
+        )
+
+
+def test_revoke_departure_time_requires_complete_dependent_group(
+    member: GuildMemberAggregate, member_key: MemberKey
+) -> None:
+    for event in MemberEventFactory.from_observation(
+        member, observation(member_key, 1), joined=True, roles=roles("33", "44")
+    ):
+        member.observe(event)
+
+    period = member.membership_id
+    assert period is not None
+
+    for event in MemberEventFactory.departure(
+        member, observation(member_key, 10), period
+    ):
+        member.observe(event)
+
+    history = member.pull_events()
+    first, second, left = history[-3:]
+    corrections = MemberRevisionFactory.corrections(
+        history,
+        left.id,
+        observation(member_key, 11),
+        occurred_at=observation(member_key, 8).observed_at,
+    )
+
+    for change in corrections:
+        member.observe(change)
+
+    history.extend(member.pull_events())
+    decision = replace(observation(member_key, 12), source=Source.RECONCILIATION)
+    revoked = MemberRevisionFactory.revoke_time(
+        history, left.id, decision, time_event_id=corrections[0].id
+    )
+    assert [event.fact_id for event in revoked] == [left.id, first.id, second.id]
+    assert [event.time_event_id for event in revoked] == [
+        event.id for event in corrections
+    ]
+
+    for invalid in (
+        revoked[:2],
+        revoked[1:],
+        [revoked[0], revoked[2], revoked[1]],
+        [revoked[0], replace(revoked[1], time_event_id=uuid4()), revoked[2]],
+        [
+            revoked[0],
+            revoked[1],
+            replace(revoked[2], observation=replace(decision, observation_id=uuid4())),
+        ],
+    ):
+        with pytest.raises(InvalidFactRevisionException):
+            MemberHistoryValidator.validate_references([*history, *invalid])
+
+    for change in revoked:
+        member.observe(change)
+
+    history.extend(member.pull_events())
+    revisions = MemberRevisionValidator(history)
+    assert not revisions.times
+    assert all(change.fact_id in revisions.active for change in revoked)
+    assert GuildMemberAggregate.rehydrate(history).membership_id is None
+
+
+def test_revoke_previous_join_preserves_current_join_and_uses_observed_boundary(
+    member: GuildMemberAggregate, member_key: MemberKey
+) -> None:
+    opening = MemberEventFactory.opening(
+        member.id,
+        observation(member_key, 10),
+        joined=True,
+        joined_at=observation(member_key, 2).observed_at,
+    )
+    member.observe(opening)
+
+    for event in MemberEventFactory.departure(
+        member, observation(member_key, 12), opening.id
+    ):
+        member.observe(event)
+
+    current = MemberEventFactory.opening(
+        member.id,
+        observation(member_key, 20),
+        joined=True,
+        joined_at=observation(member_key, 15).observed_at,
+    )
+    member.observe(current)
+    history = member.pull_events()
+    left = history[1]
+
+    for change in MemberRevisionFactory.revoke_time(
+        history,
+        opening.id,
+        replace(observation(member_key, 21), source=Source.RECONCILIATION),
+        time_event_id=opening.id,
+    ):
+        member.observe(change)
+
+    history.extend(member.pull_events())
+    restored = GuildMemberAggregate.rehydrate(history)
+    assert restored.membership_id == current.id
+    assert restored.joined_at == current.occurred_at
+    assert restored.last_observation == current.observation
+
+    departure = MemberRevisionFactory.correction(
+        history,
+        left.id,
+        observation(member_key, 22),
+        occurred_at=observation(member_key, 11).observed_at,
+    )
+    assert departure is not None
+    member.observe(departure)
+    history.extend(member.pull_events())
+
+    for change in MemberRevisionFactory.revoke_time(
+        history,
+        left.id,
+        replace(observation(member_key, 23), source=Source.RECONCILIATION),
+        time_event_id=departure.id,
+    ):
+        member.observe(change)
+
+    history.extend(member.pull_events())
+
+    with pytest.raises(InvalidFactRevisionException):
+        MemberRevisionFactory.correction(
+            history,
+            current.id,
+            observation(member_key, 24),
+            occurred_at=observation(member_key, 12).observed_at
+            - timedelta(milliseconds=1),
+        )

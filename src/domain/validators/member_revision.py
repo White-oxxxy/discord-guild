@@ -13,6 +13,7 @@ from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberJoinRecoveredDomainEvent,
     MemberRoleCorrectedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
@@ -37,6 +38,8 @@ class MemberRevisionValidator:
     ) -> None:
         self.active: dict[UUID, GuildMemberFactDomainEvent] = {}
         self.times: dict[UUID, datetime] = {}
+        self.time_sources: dict[UUID, GuildMemberDomainEvent] = {}
+        self._departure_sources: dict[UUID, UUID] = {}
         self._versions: dict[UUID, int] = {}
         self._evidence: set[tuple[UUID, UUID]] = set()
         self._observations: set[UUID] = set()
@@ -66,6 +69,7 @@ class MemberRevisionValidator:
 
                 if event.occurred_at is not None:
                     self.times[event.id] = event.occurred_at
+                    self.time_sources[event.id] = event
 
         self.ensure_complete()
 
@@ -121,7 +125,13 @@ class MemberRevisionValidator:
                 if not stored:
                     self._validate_confirmation(origin)
 
+                self._departure_sources.pop(event.fact_id, None)
+
             self.times[event.fact_id] = event.occurred_at
+            self.time_sources[event.fact_id] = event
+
+        elif isinstance(event, MemberFactTimeRevokedDomainEvent):
+            self._revoke_time(event)
 
         else:
             self._retract(event, origin)
@@ -147,6 +157,9 @@ class MemberRevisionValidator:
         origin: GuildMemberFactDomainEvent,
     ) -> None:
         match event:
+            case MemberFactTimeRevokedDomainEvent():
+                return
+
             case MemberFactTimeConfirmedDomainEvent():
                 if isinstance(origin, MemberRoleDiscoveredDomainEvent) or (
                     isinstance(event, MemberJoinRecoveredDomainEvent)
@@ -208,6 +221,16 @@ class MemberRevisionValidator:
             MemberRevisionPolicy.validate_time(
                 self.active.values(), self.times, origin, event.occurred_at
             )
+
+            if isinstance(origin, GuildMemberLeftDomainEvent):
+                source_id = (
+                    self.time_sources[origin.id].id if departure_id else event.id
+                )
+
+                for fact in group:
+                    if isinstance(fact, MemberRoleEndedWithMembershipDomainEvent):
+                        self._departure_sources[fact.id] = source_id
+
             self._pending.extend(
                 (fact.id, event.observation, event.occurred_at, departure_id)
                 for fact in group
@@ -222,6 +245,59 @@ class MemberRevisionValidator:
             raise InvalidFactRevisionException()
 
         self._pending.popleft()
+
+    def revocation_targets(
+        self,
+        fact_id: UUID,
+        time_event_id: UUID,
+    ) -> list[GuildMemberFactDomainEvent]:
+        origin = self.origin(fact_id)
+        source = self.time_sources.get(fact_id)
+
+        if (
+            source is None
+            or source.id != time_event_id
+            or isinstance(origin, MemberRoleEndedWithMembershipDomainEvent)
+        ):
+            raise InvalidFactRevisionException()
+
+        group = [origin]
+
+        if isinstance(origin, GuildMemberLeftDomainEvent):
+            group.extend(
+                fact
+                for fact in self.active.values()
+                if self._departure_sources.get(fact.id) == time_event_id
+            )
+
+        return group
+
+    def _revoke_time(self, event: MemberFactTimeRevokedDomainEvent) -> None:
+        if not self._pending:
+            if (
+                event.observation.source != Source.RECONCILIATION
+                or event.observation.observation_id in self._observations
+            ):
+                raise InvalidFactRevisionException()
+
+            group = self.revocation_targets(event.fact_id, event.time_event_id)
+            self._pending.extend(
+                (fact.id, event.observation, None, self.time_sources[fact.id].id)
+                for fact in group
+            )
+
+        if self._pending[0] != (
+            event.fact_id,
+            event.observation,
+            None,
+            event.time_event_id,
+        ):
+            raise InvalidFactRevisionException()
+
+        self._pending.popleft()
+        del self.times[event.fact_id]
+        del self.time_sources[event.fact_id]
+        self._departure_sources.pop(event.fact_id, None)
 
     def _retract(
         self,

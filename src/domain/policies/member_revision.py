@@ -163,7 +163,7 @@ class MemberRevisionPolicy:
             ):
                 continue
 
-            boundary = times.get(fact.id, fact.effective_at)
+            boundary = times.get(fact.id, fact.observation.observed_at)
 
             if (
                 fact.aggregate_version < origin.aggregate_version

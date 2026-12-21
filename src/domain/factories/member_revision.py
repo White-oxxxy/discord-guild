@@ -6,6 +6,7 @@ from src.domain.aggregates.member.exception import InvalidFactRevisionException
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     MemberFactCorrectedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleCorrectedDomainEvent,
     MemberRoleDomainEvent,
     MemberRoleEndingTimeConfirmedDomainEvent,
@@ -96,6 +97,34 @@ class MemberRevisionFactory:
                 departure_fact_id=departure_fact_id,
                 revision=revisions.next_revision(ending.id),
                 occurred_at=occurred_at,
+            )
+            revisions.validate(event)
+            events.append(event)
+
+        revisions.ensure_complete()
+
+        return events
+
+    @staticmethod
+    def revoke_time(
+        history: Sequence[DomainEvent],
+        fact_id: UUID,
+        observation: MemberObservation,
+        *,
+        time_event_id: UUID,
+    ) -> list[MemberFactTimeRevokedDomainEvent]:
+        revisions = MemberRevisionValidator(history, stored_version=len(history))
+        group = revisions.revocation_targets(fact_id, time_event_id)
+        events: list[MemberFactTimeRevokedDomainEvent] = []
+
+        for fact in group:
+            event = MemberFactTimeRevokedDomainEvent(
+                aggregate_id=fact.aggregate_id,
+                membership_id=fact.membership_id,
+                observation=observation,
+                fact_id=fact.id,
+                revision=revisions.next_revision(fact.id),
+                time_event_id=revisions.time_sources[fact.id].id,
             )
             revisions.validate(event)
             events.append(event)

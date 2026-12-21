@@ -93,3 +93,14 @@ class InvalidJoinEvidenceException(GuildMemberValueException):
     @property
     def message(self) -> str:
         return "Invalid evidence of member join time"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidMemberTimeSupportException(GuildMemberValueException):
+    @property
+    def message(self) -> str:
+        return "Invalid supporting facts for member time"

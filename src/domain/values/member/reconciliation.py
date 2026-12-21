@@ -42,3 +42,32 @@ class MemberJoinEvidence(CompositeValueObject):
 
     def __post_init__(self) -> None:
         MemberReconciliationValidator.validate_join_evidence(self)
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class MemberTimeSupport(CompositeValueObject):
+    observation_id: UUID
+    fact_ids: frozenset[UUID]
+    original_observation_id: UUID | None = None
+    departure_time_event_id: UUID | None = None
+
+    def __post_init__(self) -> None:
+        MemberReconciliationValidator.validate_support(self)
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class MemberReconciliationReference(CompositeValueObject):
+    decision_id: UUID
+    result_event_id: UUID
+    trigger_event_id: UUID
+
+    def __post_init__(self) -> None:
+        MemberReconciliationValidator.validate_reference(self)

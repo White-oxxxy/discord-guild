@@ -1,20 +1,20 @@
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from uuid import UUID
 
 from src.domain.aggregates.member.exception import InvalidFactRevisionException
+from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
 from src.domain.aggregates.member_reconciliation.base import (
     MemberReconciliationAggregate,
 )
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
+    GuildMemberDomainEvent,
     GuildMemberFactDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
-    MemberFactCorrectedDomainEvent,
-    MemberFactTimeConfirmedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
@@ -23,7 +23,12 @@ from src.domain.event.member import (
 from src.domain.policies.member_revision import MemberRevisionPolicy
 from src.domain.validators.member_reconciliation import MemberReconciliationValidator
 from src.domain.validators.member_revision import MemberRevisionValidator
-from src.domain.values.member.reconciliation import MemberJoinEvidence, RevisionAction
+from src.domain.values.member.base import MemberObservation
+from src.domain.values.member.reconciliation import (
+    MemberJoinEvidence,
+    MemberTimeSupport,
+    RevisionAction,
+)
 
 
 class EvidenceVerdict(StrEnum):
@@ -49,6 +54,70 @@ class RejectionReason(StrEnum):
 class MemberEvidencePolicy:
     _validator: MemberReconciliationValidator
 
+    @staticmethod
+    def presence_facts(
+        facts: Iterable[GuildMemberFactDomainEvent],
+    ) -> Iterable[GuildMemberFactDomainEvent]:
+        presence = (
+            GuildMemberOpeningDomainEvent,
+            MemberRoleAssignedDomainEvent,
+            MemberRoleDiscoveredDomainEvent,
+            MemberRoleRemovedDomainEvent,
+        )
+
+        return (event for event in facts if isinstance(event, presence))
+
+    @staticmethod
+    def presence_keys(
+        facts: Iterable[GuildMemberFactDomainEvent],
+    ) -> set[tuple[UUID, MemberObservation]]:
+        return {
+            (event.membership_id, event.observation)
+            for event in MemberEvidencePolicy.presence_facts(facts)
+        }
+
+    @staticmethod
+    def presence_observations(
+        active: Iterable[GuildMemberFactDomainEvent],
+        membership_id: UUID,
+    ) -> set[MemberObservation]:
+        return {
+            observation
+            for period, observation in MemberEvidencePolicy.presence_keys(active)
+            if period == membership_id
+        }
+
+    @staticmethod
+    def select_joins(
+        review: MemberReconciliationAggregate,
+        stream: MemberEvidenceAggregate,
+    ) -> tuple[MemberJoinEvidence, ...]:
+        return tuple(MemberEvidencePolicy._join_sources(review, stream))
+
+    @staticmethod
+    def _join_sources(
+        review: MemberReconciliationAggregate,
+        stream: MemberEvidenceAggregate,
+    ) -> dict[MemberJoinEvidence, UUID]:
+        proposal = review.proposal
+
+        if proposal is None or stream.key != review.key:
+            return {}
+
+        selected = {
+            evidence: evidence.observation.observation_id
+            for evidence in stream.active
+            if evidence.observation.observation_id in review.evidence_ids
+        }
+        selected.update(
+            (evidence, original)
+            for (original, membership_id), evidence in stream.confirmed.items()
+            if membership_id == proposal.fact_id
+            and evidence.observation.observation_id in review.evidence_ids
+        )
+
+        return selected
+
     def evaluate(
         self,
         review: MemberReconciliationAggregate,
@@ -56,7 +125,11 @@ class MemberEvidencePolicy:
         *,
         joins: Sequence[MemberJoinEvidence] = (),
     ) -> EvidenceVerdict:
-        assessment = self.assess(review, history, joins=joins)
+        sources = {item: item.observation.observation_id for item in joins}
+        assessment = self._assess(review, history, sources)
+
+        if isinstance(assessment, frozenset):
+            return EvidenceVerdict.ACCEPTED
 
         if isinstance(assessment, RejectionReason):
             return EvidenceVerdict.REJECTED
@@ -68,9 +141,19 @@ class MemberEvidencePolicy:
         review: MemberReconciliationAggregate,
         history: Sequence[DomainEvent],
         *,
-        joins: Sequence[MemberJoinEvidence] = (),
-    ) -> EvidenceVerdict | RejectionReason:
-        proposal = self._validator.validate_review_context(review, history, joins)
+        stream: MemberEvidenceAggregate,
+    ) -> EvidenceVerdict | RejectionReason | frozenset[MemberTimeSupport]:
+        return self._assess(review, history, self._join_sources(review, stream))
+
+    def _assess(
+        self,
+        review: MemberReconciliationAggregate,
+        history: Sequence[DomainEvent],
+        joins: Mapping[MemberJoinEvidence, UUID],
+    ) -> EvidenceVerdict | RejectionReason | frozenset[MemberTimeSupport]:
+        proposal = self._validator.validate_review_context(
+            review, history, tuple(joins)
+        )
         revisions = MemberRevisionValidator(history, stored_version=len(history))
         origin = revisions.active.get(proposal.fact_id)
 
@@ -112,15 +195,21 @@ class MemberEvidencePolicy:
         except InvalidFactRevisionException:
             return RejectionReason.INVALID_TIME_ORDER
 
-        if (
-            known is not None
-            and not joins
-            and self._current_time_is_cited(history, origin, review.evidence_ids)
-        ):
+        if known is not None and not joins:
+            source = revisions.time_sources[origin.id]
+            current = source.observation.observation_id
+            original = origin.observation.observation_id
+
+            if current not in review.evidence_ids or not review.evidence_ids <= {
+                current,
+                original,
+            }:
+                return EvidenceVerdict.PENDING
+
             if not complete:
                 return EvidenceVerdict.UNCHANGED
 
-            return self._role_endings(revisions, origin, at)
+            return self._role_endings(revisions, origin, at, source)
 
         if joins and isinstance(origin, GuildMemberOpeningDomainEvent):
             return self._join(
@@ -130,35 +219,12 @@ class MemberEvidencePolicy:
         return EvidenceVerdict.PENDING
 
     @staticmethod
-    def _current_time_is_cited(
-        history: Sequence[DomainEvent],
-        origin: GuildMemberFactDomainEvent,
-        evidence_ids: frozenset[UUID],
-    ) -> bool:
-        original = origin.observation.observation_id
-
-        for event in reversed(history):
-            if (
-                isinstance(
-                    event,
-                    (
-                        MemberFactTimeConfirmedDomainEvent,
-                        MemberFactCorrectedDomainEvent,
-                    ),
-                )
-                and event.fact_id == origin.id
-            ):
-                current = event.observation.observation_id
-                return current in evidence_ids and evidence_ids <= {current, original}
-
-        return evidence_ids == {original}
-
-    @staticmethod
     def _role_endings(
         revisions: MemberRevisionValidator,
         origin: GuildMemberFactDomainEvent,
         at: datetime,
-    ) -> EvidenceVerdict:
+        source: GuildMemberDomainEvent,
+    ) -> EvidenceVerdict | frozenset[MemberTimeSupport]:
         try:
             missing = MemberRevisionPolicy.missing_role_endings(
                 revisions.active.values(), origin, revisions.times, at
@@ -166,44 +232,55 @@ class MemberEvidencePolicy:
         except InvalidFactRevisionException:
             return EvidenceVerdict.PENDING
 
-        return EvidenceVerdict.ACCEPTED if missing else EvidenceVerdict.UNCHANGED
+        if not missing:
+            return EvidenceVerdict.UNCHANGED
+
+        return frozenset(
+            {
+                MemberTimeSupport(
+                    observation_id=source.observation.observation_id,
+                    departure_time_event_id=source.id,
+                    fact_ids=frozenset({origin.id}),
+                )
+            }
+        )
 
     @staticmethod
     def _join(
         active: Iterable[GuildMemberFactDomainEvent],
         origin: GuildMemberOpeningDomainEvent,
         evidence_ids: frozenset[UUID],
-        joins: Sequence[MemberJoinEvidence],
+        joins: Mapping[MemberJoinEvidence, UUID],
         at: datetime,
         known: datetime | None,
-    ) -> EvidenceVerdict:
-        presence = (
-            GuildMemberOpeningDomainEvent,
-            MemberRoleAssignedDomainEvent,
-            MemberRoleDiscoveredDomainEvent,
-            MemberRoleRemovedDomainEvent,
-        )
-        observations = {
-            event.observation
-            for event in active
-            if event.membership_id == origin.id and isinstance(event, presence)
+    ) -> EvidenceVerdict | frozenset[MemberTimeSupport]:
+        facts: dict[MemberObservation, set[UUID]] = {
+            evidence.observation: set() for evidence in joins
         }
 
-        matched: set[UUID] = set()
+        for fact in MemberEvidencePolicy.presence_facts(active):
+            if fact.membership_id == origin.id and fact.observation in facts:
+                facts[fact.observation].add(fact.id)
+
+        matched = {origin.observation.observation_id}
 
         for evidence in joins:
-            observation = evidence.observation
-
-            if observation not in observations or evidence.joined_at != at:
+            if not facts[evidence.observation] or evidence.joined_at != at:
                 return EvidenceVerdict.PENDING
 
-            matched.add(observation.observation_id)
-
-        matched.add(origin.observation.observation_id)
+            matched.add(evidence.observation.observation_id)
 
         if not evidence_ids <= matched:
             return EvidenceVerdict.PENDING
 
-        return (
-            EvidenceVerdict.UNCHANGED if known is not None else EvidenceVerdict.ACCEPTED
+        if known is not None:
+            return EvidenceVerdict.UNCHANGED
+
+        return frozenset(
+            MemberTimeSupport(
+                observation_id=evidence.observation.observation_id,
+                original_observation_id=original,
+                fact_ids=frozenset(facts[evidence.observation]),
+            )
+            for evidence, original in joins.items()
         )

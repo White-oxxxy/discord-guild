@@ -160,6 +160,16 @@ class MemberFactTimeConfirmedDomainEvent(MemberFactRevisionDomainEvent):
     kw_only=True,
     slots=True,
 )
+class MemberFactTimeRevokedDomainEvent(MemberFactRevisionDomainEvent):
+    event_name = "guild.member.fact_time_revoked"
+
+    time_event_id: UUID
+
+
+@dataclass(
+    kw_only=True,
+    slots=True,
+)
 class MemberJoinRecoveredDomainEvent(MemberFactTimeConfirmedDomainEvent):
     event_name = "guild.member.join_recovered"
 

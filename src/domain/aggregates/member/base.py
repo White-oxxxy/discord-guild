@@ -16,6 +16,7 @@ from src.domain.event.member import (
     GuildMemberProfileChangedDomainEvent,
     MemberFactRevisionDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleCorrectedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
@@ -133,6 +134,12 @@ class GuildMemberAggregate(HistoryAggregate):
                     self.roles = MemberRoles(ids=current | {event.role_id})
                 else:
                     self.roles = MemberRoles(ids=current - {event.role_id})
+
+            case MemberFactTimeRevokedDomainEvent():
+                if event.fact_id == self.membership_id:
+                    self.joined_at = None
+
+                return
 
             case MembershipRetractedDomainEvent():
                 self._unconfirmed_periods.pop(event.fact_id, None)

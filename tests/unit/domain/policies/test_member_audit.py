@@ -19,7 +19,7 @@ from src.domain.event.member_audit import GuildMemberAuditObservedDomainEvent
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.policies.member_audit import MemberAuditPolicy
 from src.domain.values.entity import EntityIdValue
-from src.domain.values.member.base import MemberKey
+from src.domain.values.member.base import MemberKey, Source
 from src.domain.values.role import RoleDiscordIdValue
 from tests.factories.events import make_event
 from tests.factories.history import observation
@@ -113,6 +113,15 @@ def test_kick_requires_a_known_period_and_a_recorded_departure(
     policy = MemberAuditPolicy(member_key, [opening, departure, confirmed])
 
     assert policy.match([kick]) == {kick.id: (departure,)}
+
+    history = [opening, departure, confirmed]
+    revoked = MemberRevisionFactory.revoke_time(
+        history,
+        opening.id,
+        replace(observation(member_key, 5), source=Source.RECONCILIATION),
+        time_event_id=confirmed.id,
+    )
+    assert MemberAuditPolicy(member_key, [*history, *revoked]).match([kick]) == {}
 
 
 def test_retracted_period_cannot_redirect_a_kick_to_an_older_period(

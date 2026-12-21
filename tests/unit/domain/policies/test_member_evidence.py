@@ -5,6 +5,10 @@ from uuid import UUID, uuid4
 import pytest
 
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
+from src.domain.aggregates.member_evidence.exception import (
+    MemberEvidenceConflictException,
+)
 from src.domain.aggregates.member_reconciliation.base import (
     MemberReconciliationAggregate,
 )
@@ -17,11 +21,17 @@ from src.domain.event.member import (
     GuildMemberLeftDomainEvent,
     MemberFactTimeConfirmedDomainEvent,
 )
+from src.domain.event.member_evidence import (
+    MemberEvidenceInvalidatedDomainEvent,
+    MemberJoinTimeObservedDomainEvent,
+    MemberPresenceConfirmedDomainEvent,
+)
 from src.domain.event.member_reconciliation import (
     MemberReconciliationEvidenceAddedDomainEvent,
     MemberReconciliationOpenedDomainEvent,
 )
 from src.domain.factories.member import MemberEventFactory
+from src.domain.factories.member_evidence import MemberEvidenceEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.policies.member_evidence import EvidenceVerdict, MemberEvidencePolicy
 from src.domain.uuid7 import uuid7_native
@@ -31,6 +41,7 @@ from src.domain.values.member.exception import InvalidJoinEvidenceException
 from src.domain.values.member.reconciliation import (
     MemberJoinEvidence,
     MemberRevisionProposal,
+    MemberTimeSupport,
     RevisionAction,
 )
 from src.domain.values.user import UserDiscordIdValue
@@ -235,6 +246,14 @@ def test_role_endings_require_the_current_departure_confirmation(
         )
     )
     assert evaluate(review, history) is EvidenceVerdict.ACCEPTED
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    assert evidence_policy.assess(review, history, stream=stream) == {
+        MemberTimeSupport(
+            observation_id=current,
+            departure_time_event_id=history[-1].id,
+            fact_ids=frozenset({left.id}),
+        )
+    }
     assert (
         evaluate(_review(history, left, at, current), history)
         is EvidenceVerdict.UNCHANGED
@@ -283,3 +302,289 @@ def test_retracted_role_cannot_anchor_join_evidence(
 
     withdrawn = _review(history, assignment, at, identity)
     assert evidence_policy.evaluate(withdrawn, history) is EvidenceVerdict.REJECTED
+
+
+def test_review_uses_only_active_recorded_observations(
+    evidence_policy: MemberEvidencePolicy,
+    history: list[DomainEvent],
+    member_key: MemberKey,
+) -> None:
+    opening, _, assignment, _, _ = history
+    assert isinstance(assignment, GuildMemberDomainEvent)
+
+    at = observation(member_key, 2).observed_at
+    identity = assignment.observation.observation_id
+    review = _review(history, opening, at, identity)
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id,
+            key=member_key,
+            evidence=MemberJoinEvidence(
+                observation=assignment.observation, joined_at=at
+            ),
+        )
+    )
+
+    assert (
+        evidence_policy.evaluate(review, history, joins=stream.active)
+        is EvidenceVerdict.ACCEPTED
+    )
+
+    stream.observe(
+        MemberEvidenceInvalidatedDomainEvent(
+            aggregate_id=stream.id,
+            key=member_key,
+            observation_id=identity,
+            reason="incorrect_source",
+        )
+    )
+    restored = MemberEvidenceAggregate.rehydrate(stream.pull_events())
+
+    assert (
+        evidence_policy.evaluate(review, history, joins=restored.active)
+        is EvidenceVerdict.PENDING
+    )
+
+
+def test_repeated_join_preserves_its_own_presence_reference(
+    evidence_policy: MemberEvidencePolicy,
+    history: list[DomainEvent],
+    member: GuildMemberAggregate,
+    member_key: MemberKey,
+) -> None:
+    opening, _, assignment, _, left = history
+    assert isinstance(assignment, GuildMemberDomainEvent)
+    assert isinstance(left, GuildMemberLeftDomainEvent)
+    at = observation(member_key, 2).observed_at
+    original = MemberJoinEvidence(observation=observation(member_key, 5), joined_at=at)
+    repeated = replace(original, observation=assignment.observation)
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id,
+            key=member_key,
+            evidence=original,
+        )
+    )
+    factory = MemberEvidenceEventFactory.presence
+    review = _review(history, opening, at, assignment.observation.observation_id)
+
+    assert evidence_policy.select_joins(review, stream) == ()
+    assert factory(stream, history, membership_id=opening.id, evidence=original) is None
+    assert factory(stream, history, membership_id=uuid4(), evidence=repeated) is None
+    assert (
+        factory(
+            stream,
+            history,
+            membership_id=opening.id,
+            evidence=replace(repeated, observation=left.observation),
+        )
+        is None
+    )
+
+    event = factory(stream, history, membership_id=opening.id, evidence=repeated)
+    assert isinstance(event, MemberPresenceConfirmedDomainEvent)
+    assert event.original_observation_id == original.observation.observation_id
+    stream.observe(event)
+    restored = MemberEvidenceAggregate.rehydrate(stream.pull_events())
+    joins = evidence_policy.select_joins(review, restored)
+
+    assert joins == (repeated,)
+    assert (
+        evidence_policy.evaluate(review, history, joins=joins)
+        is EvidenceVerdict.ACCEPTED
+    )
+
+    unlinked = _review(history, opening, at, original.observation.observation_id)
+    assert (
+        evidence_policy.evaluate(
+            unlinked, history, joins=evidence_policy.select_joins(unlinked, restored)
+        )
+        is EvidenceVerdict.PENDING
+    )
+
+    correction = replace(observation(member_key, 10), source=Source.RECONCILIATION)
+    for revision in MemberRevisionFactory.retraction(
+        history, assignment.id, correction
+    ):
+        member.observe(revision)
+
+    history.extend(member.pull_events())
+    revised = _review(history, opening, at, assignment.observation.observation_id)
+    assert (
+        factory(restored, history, membership_id=opening.id, evidence=repeated) is None
+    )
+    assert (
+        evidence_policy.evaluate(
+            revised, history, joins=evidence_policy.select_joins(revised, restored)
+        )
+        is EvidenceVerdict.PENDING
+    )
+
+
+def test_presence_does_not_cross_streams_or_periods(
+    history: list[DomainEvent],
+    member: GuildMemberAggregate,
+    member_key: MemberKey,
+) -> None:
+    opening, _, assignment, _, _ = history
+    assert isinstance(assignment, GuildMemberDomainEvent)
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    original = MemberJoinEvidence(
+        observation=observation(member_key, 5),
+        joined_at=observation(member_key, 2).observed_at,
+    )
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id, key=member_key, evidence=original
+        )
+    )
+    repeated = replace(original, observation=assignment.observation)
+    factory = MemberEvidenceEventFactory.presence
+    returned = MemberEventFactory.opening(
+        member.id, observation(member_key, 11), joined=True, joined_at=None
+    )
+    member.observe(returned)
+    history.extend(member.pull_events())
+
+    assert (
+        factory(stream, history, membership_id=returned.id, evidence=repeated) is None
+    )
+    assert (
+        factory(
+            stream,
+            history,
+            membership_id=opening.id,
+            evidence=replace(original, observation=returned.observation),
+        )
+        is None
+    )
+
+    with pytest.raises(ReconciliationConflictException):
+        factory(stream, history[1:], membership_id=opening.id, evidence=repeated)
+
+    mixed = list(history)
+    mixed[2] = replace(assignment, aggregate_id=member.new_stream_id())
+
+    with pytest.raises(ReconciliationConflictException):
+        factory(stream, mixed, membership_id=opening.id, evidence=repeated)
+
+
+def test_presence_is_released_only_after_last_supporting_fact_is_retracted(
+    evidence_policy: MemberEvidencePolicy,
+    member: GuildMemberAggregate,
+    member_key: MemberKey,
+) -> None:
+    seen = observation(member_key, 6)
+    for source, assigned in (
+        (observation(member_key, 4), roles()),
+        (seen, roles("33", "44")),
+        (observation(member_key, 7), roles()),
+    ):
+        for event in MemberEventFactory.from_observation(
+            member, source, joined=False, roles=assigned
+        ):
+            member.observe(event)
+
+    history = member.pull_events()
+    opening, _, first, second, *_ = history
+    stream = MemberEvidenceAggregate(id=MemberEvidenceAggregate.new_stream_id())
+    original = MemberJoinEvidence(
+        observation=observation(member_key, 5),
+        joined_at=observation(member_key, 2).observed_at,
+    )
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id, key=member_key, evidence=original
+        )
+    )
+    confirmation = MemberEvidenceEventFactory.presence(
+        stream,
+        history,
+        membership_id=opening.id,
+        evidence=replace(original, observation=seen),
+    )
+    assert confirmation is not None
+    stream.observe(confirmation)
+
+    support = MemberTimeSupport(
+        observation_id=seen.observation_id,
+        original_observation_id=original.observation.observation_id,
+        fact_ids=frozenset({first.id, second.id}),
+    )
+    review = _review(history, opening, original.joined_at, seen.observation_id)
+    assert evidence_policy.assess(review, history, stream=stream) == {support}
+
+    invalidate = MemberEvidenceEventFactory.invalidations_after_retraction
+
+    for position, fact in enumerate((first, second), 8):
+        correction = replace(
+            observation(member_key, position), source=Source.RECONCILIATION
+        )
+        for revision in MemberRevisionFactory.retraction(history, fact.id, correction):
+            member.observe(revision)
+
+        history.extend(member.pull_events())
+        events = invalidate(
+            stream,
+            history,
+            expected_member_version=member.current_version,
+            expected_evidence_version=stream.current_version,
+        )
+
+        review = _review(history, opening, original.joined_at, seen.observation_id)
+        assessment = evidence_policy.assess(review, history, stream=stream)
+
+        if fact is first:
+            assert assessment == {replace(support, fact_ids=frozenset({second.id}))}
+            assert events == ()
+            continue
+
+        assert assessment is EvidenceVerdict.PENDING
+        (withdrawal,) = events
+        assert withdrawal.observation_id == seen.observation_id
+        assert withdrawal.reason == "presence_facts_retracted"
+        stream.observe(withdrawal)
+
+    restored = MemberEvidenceAggregate.rehydrate(stream.pull_events())
+    assert restored.active == (original,)
+    assert restored.confirmed == {}
+    assert (
+        invalidate(
+            restored,
+            history,
+            expected_member_version=member.current_version,
+            expected_evidence_version=restored.current_version,
+        )
+        == ()
+    )
+
+    for member_version, evidence_version in (
+        (member.current_version.bump(), restored.current_version),
+        (member.current_version, stream.current_version.bump()),
+    ):
+        with pytest.raises(MemberEvidenceConflictException):
+            invalidate(
+                restored,
+                history,
+                expected_member_version=member_version,
+                expected_evidence_version=evidence_version,
+            )
+
+    later = observation(member_key, 10)
+    for event in MemberEventFactory.from_observation(
+        member, later, joined=False, roles=roles("55")
+    ):
+        member.observe(event)
+
+    history.extend(member.pull_events())
+    replacement = MemberEvidenceEventFactory.presence(
+        restored,
+        history,
+        membership_id=opening.id,
+        evidence=replace(original, observation=later),
+    )
+    assert replacement is not None
+    restored.observe(replacement)
+    assert tuple(restored.confirmed.values()) == (replacement.evidence,)

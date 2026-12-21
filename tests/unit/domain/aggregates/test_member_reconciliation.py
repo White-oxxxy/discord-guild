@@ -71,6 +71,8 @@ def result(
             key=opened.key,
             decision_id=opened.decision_id,
             decided_at=NOW,
+            review_version=AggregateVersion(2),
+            evidence_version=AggregateVersion(1),
             reason="conflicting_evidence",
         )
 
@@ -85,6 +87,8 @@ def result(
         key=opened.key,
         decision_id=opened.decision_id,
         decided_at=NOW,
+        review_version=AggregateVersion(2),
+        evidence_version=AggregateVersion(1),
     )
 
 
@@ -105,6 +109,9 @@ def test_review_resumes_and_replays_without_new_events(
     pending = MemberReconciliationAggregate.rehydrate(originals)
     assert pending.result is None
     assert pending.evidence_ids == opened.proposal.evidence_ids | {evidence.evidence_id}
+    with pytest.raises(ReconciliationConflictException):
+        pending.observe(replace(result, review_version=AggregateVersion(1)))
+
     pending.observe(result)
     assert pending.pull_events() == [result]
 
@@ -126,6 +133,9 @@ def test_review_resumes_and_replays_without_new_events(
     with pytest.raises(ReconciliationConflictException):
         restored.observe(replace(result, decided_at=NOW + timedelta(seconds=1)))
 
+    with pytest.raises(ReconciliationConflictException):
+        restored.observe(replace(result, evidence_version=AggregateVersion(2)))
+
     if isinstance(result, MemberReconciliationRejectedDomainEvent):
         with pytest.raises(ReconciliationConflictException):
             restored.observe(replace(result, reason="different_reason"))
@@ -143,6 +153,8 @@ def test_review_resumes_and_replays_without_new_events(
                 key=opened.key,
                 decision_id=opened.decision_id,
                 decided_at=NOW,
+                review_version=AggregateVersion(2),
+                evidence_version=AggregateVersion(1),
             )
         )
 
