@@ -15,3 +15,42 @@ expire_on_commit = false
 max_attempts = 4
 initial_delay_ms = 25
 max_delay_ms = 200
+
+[scheduler]
+interval_seconds = 10
+
+[worker]
+batch_size = 100
+batch_timeout_seconds = 10
+signal_max_age_seconds = 30
+shutdown_timeout_seconds = 30
+
+[worker.circuit_breaker]
+failure_threshold = 3
+initial_delay_seconds = 5
+max_delay_seconds = 60
+backoff_multiplier = 2
+jitter_ratio = 0.2
+
+[metrics]
+enabled = false
+host = "127.0.0.1"
+port = 9108
+snapshot_timeout_seconds = 2.0
+
+[taskiq]
+bootstrap_servers = ["127.0.0.1:9092"]
+client_id = "discord-guild-taskiq"
+group_id = "discord-guild-taskiq-review-v1"
+reassessment_topic = "guild.taskiq.reassessment.v1"
+reevaluation_topic = "guild.taskiq.reevaluation.v1"
+auto_offset_reset = "latest"
+auto_commit_interval_ms = 5000
+acks = "all"
+enable_idempotence = true
+
+[exporter]
+host = "127.0.0.1"
+port = 9109
+backlog_interval_seconds = 30.0
+backlog_timeout_seconds = 5.0

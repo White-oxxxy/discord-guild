@@ -23,6 +23,18 @@ from adaptix.struct_trail import get_trail
 
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.config_validator import LoggingConfigValidator
+from src.infra.adapters.metrics.config_validator import MetricsConfigValidator
+from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
+from src.infra.adapters.taskiq.config_validator import (
+    SchedulerConfigValidator,
+    TaskiqKafkaConfigValidator,
+    WorkerConfigValidator,
+)
+from src.infra.adapters.taskiq.settings import (
+    SchedulerSettings,
+    TaskiqKafkaSettings,
+    WorkerSettings,
+)
 from src.infra.db.config_validator import CockroachConfigValidator
 from src.infra.db.settings import CockroachSettings
 from src.infra.exception import ConfigError
@@ -57,7 +69,17 @@ def _section[T](
 
 _retort = Retort(
     recipe=[
+        *_section(SchedulerSettings, SchedulerConfigValidator.validate),
+        *_section(WorkerSettings, WorkerConfigValidator.validate),
         *_section(LoggingConfig, LoggingConfigValidator.validate),
+        *_section(ExporterSettings, MetricsConfigValidator.validate_exporter),
+        *_section(MetricsSettings, MetricsConfigValidator.validate),
+        *_section(
+            TaskiqKafkaSettings,
+            TaskiqKafkaConfigValidator.validate,
+            sasl_username="KAFKA_SASL_USERNAME",
+            sasl_password="KAFKA_SASL_PASSWORD",
+        ),
         *_section(
             CockroachSettings,
             CockroachConfigValidator.validate,

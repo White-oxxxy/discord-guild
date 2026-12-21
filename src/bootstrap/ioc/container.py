@@ -1,6 +1,6 @@
 from dishka import AsyncContainer, Provider, make_async_container
 
-from src.bootstrap.config import Config
+from src.bootstrap.config import Config, Process, load_process_config
 from src.bootstrap.ioc.providers.application.commands import CommandsProvider
 from src.bootstrap.ioc.providers.config import ConfigProvider
 from src.bootstrap.ioc.providers.domain import DomainProvider
@@ -9,19 +9,40 @@ from src.bootstrap.ioc.providers.infra.database import DatabaseProvider
 from src.bootstrap.ioc.providers.infra.db_convertors import DatabaseConvertorsProvider
 from src.bootstrap.ioc.providers.infra.event_bus import EventBusProvider
 from src.bootstrap.ioc.providers.infra.event_store import EventStoreProvider
+from src.bootstrap.ioc.providers.infra.exporter import ExporterProvider
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxOutboxProvider
+from src.bootstrap.ioc.providers.infra.metrics import MetricsProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
+from src.bootstrap.ioc.providers.infra.taskiq import TaskiqProvider
 from src.bootstrap.ioc.providers.infra.transactional_manager import (
     TransactionalManagerProvider,
 )
+from src.infra.exception import ConfigError
 
 
 def create_container(
     *overrides: Provider,
     config: Config | None = None,
+    process: Process | None = None,
 ) -> AsyncContainer:
+    if process is not None:
+        if config is not None:
+            raise ConfigError("Specify either config or process")
+
+        config = load_process_config(process)
+
+    if process == "exporter":
+        return make_async_container(
+            ConfigProvider(config),
+            DatabaseProvider(),
+            ExporterProvider(),
+            *overrides,
+        )
+
     return make_async_container(
         ConfigProvider(config),
+        TaskiqProvider(),
+        MetricsProvider(),
         DomainProvider(),
         CommandsProvider(),
         EventBusProvider(),

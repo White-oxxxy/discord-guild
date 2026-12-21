@@ -2,6 +2,12 @@ from dishka import Provider, Scope, provide
 
 from src.bootstrap.config import Config
 from src.infra.adapters.log.config import LoggingConfig
+from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
+from src.infra.adapters.taskiq.settings import (
+    SchedulerSettings,
+    TaskiqKafkaSettings,
+    WorkerSettings,
+)
 from src.infra.config_loader import load_config
 from src.infra.db.settings import CockroachSettings
 from src.infra.exception import ConfigError
@@ -26,3 +32,38 @@ class ConfigProvider(Provider):
             raise ConfigError("Missing configuration section cockroach")
 
         return config.cockroach
+
+    @provide(scope=Scope.APP)
+    def taskiq(self, config: Config) -> TaskiqKafkaSettings:
+        if config.taskiq is None:
+            raise ConfigError("Missing configuration section taskiq")
+
+        return config.taskiq
+
+    @provide(scope=Scope.APP)
+    def scheduler(self, config: Config) -> SchedulerSettings:
+        if config.scheduler is None:
+            raise ConfigError("Missing configuration section scheduler")
+
+        return config.scheduler
+
+    @provide(scope=Scope.APP)
+    def worker(self, config: Config) -> WorkerSettings:
+        if config.worker is None:
+            raise ConfigError("Missing configuration section worker")
+
+        return config.worker
+
+    @provide(scope=Scope.APP)
+    def metrics(self, config: Config) -> MetricsSettings:
+        if config.metrics is None:
+            raise ConfigError("Missing configuration section metrics")
+
+        return config.metrics
+
+    @provide(scope=Scope.APP)
+    def exporter(self, config: Config) -> ExporterSettings:
+        if config.exporter is None:
+            raise ConfigError("Missing configuration section exporter")
+
+        return config.exporter
