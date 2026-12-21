@@ -39,6 +39,7 @@ from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.entity import EntityIdValue
 from src.infra.adapters.event_store.exception import EventStoreIntegrityException
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
+from src.infra.adapters.event_store.reassessment import MemberReassessmentQueue
 from src.infra.adapters.event_store.sequences import EventSequences
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.context import LogContext
@@ -46,6 +47,7 @@ from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
 from src.infra.db.models.event_store import AggregateStreamModel, DomainEventModel
 from src.infra.db.policies.stream import StreamKeyPolicy
 from src.infra.projections.member_audit import MemberAuditProjection
+from src.infra.projections.member_reconciliation import MemberReconciliationProjection
 from src.infra.projections.member_role import ActiveMemberRoleProjection
 
 logger = logging.getLogger(__name__)
@@ -55,10 +57,12 @@ logger = logging.getLogger(__name__)
 class SQLAlchemyEventStoreAdapter(EventStore):
     _session: AsyncSession
     _sequences: EventSequences
+    _reassessment_queue: MemberReassessmentQueue
     _streams: AggregateStreamModelConvertor
     _events: DomainEventModelMapper
     _member_audit: MemberAuditProjection
     _member_roles: ActiveMemberRoleProjection
+    _member_reconciliation: MemberReconciliationProjection
 
     @override
     async def find_stream(self, key: StreamKey) -> EntityIdValue | None:
@@ -323,6 +327,8 @@ class SQLAlchemyEventStoreAdapter(EventStore):
 
                 events = [event for event, _ in saved]
                 await self._member_roles.apply(events)
+                await self._member_reconciliation.apply(events)
+                await self._reassessment_queue.enqueue(events)
 
                 for stream in streams:
                     if stream.events:

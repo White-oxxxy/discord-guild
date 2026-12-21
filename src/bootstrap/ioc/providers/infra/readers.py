@@ -13,6 +13,7 @@ from src.infra.readers.directory_position import SQLAlchemyDirectoryPositionRead
 from src.infra.readers.directory_sync import SQLAlchemyDirectorySyncReader
 from src.infra.readers.member_history import SQLAlchemyMemberHistoryReader
 from src.infra.readers.member_reassessment import SQLAlchemyMemberReassessmentReader
+from src.infra.readers.member_reconciliation import MemberReconciliationDependencyReader
 from src.infra.readers.member_role import SQLAlchemyMemberRoleReader
 
 
@@ -36,6 +37,9 @@ class ReadersProvider(Provider):
         SQLAlchemyMemberReassessmentReader,
         provides=MemberReassessmentReader,
         scope=Scope.REQUEST,
+    )
+    member_dependencies = provide(
+        MemberReconciliationDependencyReader, scope=Scope.REQUEST
     )
     member_role = provide(
         SQLAlchemyMemberRoleReader,

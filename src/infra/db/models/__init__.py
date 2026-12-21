@@ -3,6 +3,8 @@ from src.infra.db.models import (
     event_store,
     inbox,
     member_audit,
+    member_reassessment,
+    member_reconciliation,
     member_role,
     outbox,
 )
@@ -12,6 +14,8 @@ __all__ = [
     "event_store",
     "inbox",
     "member_audit",
+    "member_reassessment",
+    "member_reconciliation",
     "member_role",
     "outbox",
 ]
