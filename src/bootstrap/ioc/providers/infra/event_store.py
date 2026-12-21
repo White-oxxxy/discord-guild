@@ -4,6 +4,7 @@ from src.domain.event_store.base import EventStore
 from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
 from src.infra.adapters.event_store.processor import (
     MemberReassessmentProcessor,
+    MemberReevaluationProcessor,
 )
 from src.infra.adapters.event_store.reassessment import MemberReassessmentQueue
 from src.infra.adapters.event_store.reevaluation import MemberReevaluationQueue
@@ -18,6 +19,7 @@ from src.infra.projections.member_role import ActiveMemberRoleProjection
 
 class EventStoreProvider(Provider):
     reassessment_processor = provide(MemberReassessmentProcessor, scope=Scope.REQUEST)
+    reevaluation_processor = provide(MemberReevaluationProcessor, scope=Scope.REQUEST)
     reassessment_queue = provide(MemberReassessmentQueue, scope=Scope.REQUEST)
     reevaluation_queue = provide(MemberReevaluationQueue, scope=Scope.REQUEST)
     open_reconciliations = provide(

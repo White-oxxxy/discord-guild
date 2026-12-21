@@ -1,6 +1,7 @@
 import asyncio
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
 import pytest
 from dishka import AsyncContainer
@@ -21,8 +22,11 @@ from src.application.command.member.open_member_reconciliation.handler import (
 from src.application.command.member.reassess_member_reconciliation.command import (
     ReassessMemberReconciliationCommand,
 )
+from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberJoinedDomainEvent,
+    MembershipCorrectedDomainEvent,
 )
 from src.domain.event.member_evidence import (
     MemberEvidenceInvalidatedDomainEvent,
@@ -36,11 +40,17 @@ from src.domain.event_store.base import (
     EventStore,
     StreamKey,
 )
+from src.domain.factories.member import MemberEventFactory
 from src.domain.values.aggregate import AggregateVersion
+from src.domain.values.entity import EntityIdValue
 from src.domain.values.member.reconciliation import MemberJoinEvidence
-from src.infra.adapters.event_store.processor import MemberReassessmentProcessor
+from src.infra.adapters.event_store.processor import (
+    MemberReassessmentProcessor,
+    MemberReevaluationProcessor,
+)
 from src.infra.db.models.member_reassessment import ReassessmentJobStatus
 from tests.factories.events import make_event
+from tests.factories.history import observation, roles
 
 MEMBER = StreamKey(
     aggregate_type=AggregateType.GUILD_MEMBER, guild_id="11", entity_id="22"
@@ -147,10 +157,94 @@ async def reassessment(
 
 
 async def process_ready_job(
-    processor: MemberReassessmentProcessor,
+    processor: MemberReassessmentProcessor | MemberReevaluationProcessor,
 ) -> ReassessmentJobStatus:
     async with asyncio.timeout(5):
         while (status := await processor.process_next()) is None:
             await asyncio.sleep(0.01)
 
     return status
+
+
+@pytest.fixture
+async def late_confirmation(
+    reassessment: ReassessMemberReconciliationCommand,
+    queue_request: AsyncContainer,
+) -> MemberJoinTimeObservedDomainEvent:
+    session = await queue_request.get(AsyncSession)
+    store = await queue_request.get(EventStore)
+
+    async with session.begin():
+        member = await store.find_stream(MEMBER)
+        evidence = await store.find_stream(EVIDENCE)
+        assert member is not None and evidence is not None
+        opening, correction = await store.load(member)
+        assert isinstance(correction, MembershipCorrectedDomainEvent)
+        assert correction.observation.observation_id == reassessment.result_event_id
+
+        aggregate = GuildMemberAggregate.rehydrate([opening, correction])
+        key = correction.observation.key
+        second = observation(key, 3)
+        third = observation(key, 4)
+
+        for source, current in ((second, roles("33")), (third, roles("33", "44"))):
+            for event in MemberEventFactory.role_changes(
+                aggregate, source, opening.id, current
+            ):
+                aggregate.observe(event)
+
+        await store.save(
+            aggregate.pull_events(), expected_version=aggregate.loaded_version
+        )
+
+        observed = MemberJoinTimeObservedDomainEvent(
+            aggregate_id=evidence,
+            aggregate_version=AggregateVersion(3),
+            key=key,
+            evidence=MemberJoinEvidence(
+                observation=second, joined_at=correction.occurred_at
+            ),
+        )
+        withdrawn = MemberEvidenceInvalidatedDomainEvent(
+            aggregate_id=evidence,
+            aggregate_version=AggregateVersion(4),
+            key=key,
+            observation_id=second.observation_id,
+            reason="withdrawn",
+        )
+        await store.save([observed, withdrawn], expected_version=AggregateVersion(2))
+
+    return MemberJoinTimeObservedDomainEvent(
+        aggregate_id=evidence,
+        aggregate_version=AggregateVersion(5),
+        key=key,
+        evidence=MemberJoinEvidence(
+            observation=third, joined_at=correction.occurred_at
+        ),
+    )
+
+
+async def run_paused_worker(
+    request: AsyncContainer,
+    ready: asyncio.Event,
+    resume: asyncio.Event,
+    processor_type: type[MemberReassessmentProcessor]
+    | type[MemberReevaluationProcessor],
+) -> None:
+    store = await request.get(EventStore)
+    processor = await request.get(processor_type)
+    load = store.load_many
+
+    async def pause_after_read(
+        aggregate_ids: list[EntityIdValue],
+    ) -> dict[EntityIdValue, list[DomainEvent]]:
+        histories = await load(aggregate_ids)
+
+        if not ready.is_set():
+            ready.set()
+            await resume.wait()
+
+        return histories
+
+    with patch.object(store, "load_many", side_effect=pause_after_read):
+        assert await process_ready_job(processor) is ReassessmentJobStatus.COMPLETED
