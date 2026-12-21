@@ -40,6 +40,7 @@ from src.domain.values.entity import EntityIdValue
 from src.infra.adapters.event_store.exception import EventStoreIntegrityException
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.adapters.event_store.reassessment import MemberReassessmentQueue
+from src.infra.adapters.event_store.reevaluation import MemberReevaluationQueue
 from src.infra.adapters.event_store.sequences import EventSequences
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.context import LogContext
@@ -47,6 +48,9 @@ from src.infra.db.convertors.event_store import AggregateStreamModelConvertor
 from src.infra.db.models.event_store import AggregateStreamModel, DomainEventModel
 from src.infra.db.policies.stream import StreamKeyPolicy
 from src.infra.projections.member_audit import MemberAuditProjection
+from src.infra.projections.member_open_reconciliation import (
+    MemberOpenReconciliationProjection,
+)
 from src.infra.projections.member_reconciliation import MemberReconciliationProjection
 from src.infra.projections.member_role import ActiveMemberRoleProjection
 
@@ -58,6 +62,8 @@ class SQLAlchemyEventStoreAdapter(EventStore):
     _session: AsyncSession
     _sequences: EventSequences
     _reassessment_queue: MemberReassessmentQueue
+    _reevaluation_queue: MemberReevaluationQueue
+    _open_reconciliations: MemberOpenReconciliationProjection
     _streams: AggregateStreamModelConvertor
     _events: DomainEventModelMapper
     _member_audit: MemberAuditProjection
@@ -328,7 +334,9 @@ class SQLAlchemyEventStoreAdapter(EventStore):
                 events = [event for event, _ in saved]
                 await self._member_roles.apply(events)
                 await self._member_reconciliation.apply(events)
+                await self._open_reconciliations.apply(events)
                 await self._reassessment_queue.enqueue(events)
+                await self._reevaluation_queue.enqueue(events)
 
                 for stream in streams:
                     if stream.events:

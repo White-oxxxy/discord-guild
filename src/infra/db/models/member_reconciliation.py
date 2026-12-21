@@ -27,3 +27,22 @@ class MemberReconciliationDependencyModel(BaseModel):
             "membership_id",
         ),
     )
+
+
+class MemberOpenReconciliationModel(BaseModel):
+    __tablename__ = "member_open_reconciliations"
+
+    guild_id: Mapped[str] = mapped_column(primary_key=True)
+    decision_id: Mapped[UUID] = mapped_column(primary_key=True)
+    user_id: Mapped[str]
+    membership_id: Mapped[UUID]
+    opening_event_id: Mapped[UUID] = mapped_column(ForeignKey("domain_events.event_id"))
+
+    __table_args__ = (
+        Index(
+            "ix_member_open_reconciliations_member",
+            "guild_id",
+            "user_id",
+            "membership_id",
+        ),
+    )
