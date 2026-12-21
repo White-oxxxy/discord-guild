@@ -31,6 +31,12 @@ history:
 current:
     uv run --locked alembic current
 
+scheduler:
+    uv run --locked taskiq scheduler src.bootstrap.taskiq.scheduler:create_scheduler
+
+worker:
+    uv run --locked taskiq worker src.bootstrap.taskiq.worker:create_worker --receiver src.bootstrap.taskiq.receiver:ReviewReceiver --workers 1 --max-async-tasks 1 --max-prefetch 0
+
 run-logs:
     bash -o pipefail -c 'CONFIG_PATH=config/config.toml uv run --locked python -m src.main | just --justfile "$1/.justfile" vector' _ "{{ infrastructure }}"
 
