@@ -1,7 +1,10 @@
+import asyncio
 from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from alembic import command
+from alembic.config import Config
 from dishka import AsyncContainer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,6 +15,12 @@ from src.application.command.member.add_member_reconciliation_evidence.command i
 from src.application.command.member.add_member_reconciliation_evidence.handler import (
     AddMemberReconciliationEvidenceCommandHandler,
 )
+from src.application.command.member.finish_member_reconciliation.command import (
+    FinishMemberReconciliationCommand,
+)
+from src.application.command.member.finish_member_reconciliation.handler import (
+    FinishMemberReconciliationCommandHandler,
+)
 from src.application.command.member.open_member_reconciliation.command import (
     OpenMemberReconciliationCommand,
 )
@@ -21,6 +30,7 @@ from src.application.command.member.open_member_reconciliation.handler import (
 from src.application.command.member.review.exception import (
     MemberReviewConflictException,
 )
+from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.member_reconciliation.base import (
     MemberReconciliationAggregate,
 )
@@ -30,21 +40,33 @@ from src.domain.event.member_evidence import (
     MemberJoinTimeObservedDomainEvent,
 )
 from src.domain.event.member_reconciliation import (
+    MemberReconciliationAcceptedDomainEvent,
     MemberReconciliationEvidenceAddedDomainEvent,
     MemberReconciliationOpenedDomainEvent,
     MemberReconciliationRejectedDomainEvent,
 )
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.event_store.exception import (
+    CorruptedStreamException,
     InvalidEventBatchException,
     OptimisticLockException,
 )
+from src.domain.factories.member import MemberEventFactory
 from src.domain.uuid7 import uuid7_native
 from src.domain.values.aggregate import AggregateVersion
+from src.domain.values.member.base import Source
+from src.domain.values.member.reconciliation import MemberJoinEvidence
 from src.domain.values.user import UserDiscordIdValue
 from src.infra.db.models.event_store import EventSequenceEntryModel, EventSequenceModel
+from src.infra.db.models.member_reassessment import MemberReassessmentJobModel
+from src.infra.db.models.member_reconciliation import (
+    MemberReconciliationDependencyModel,
+)
 from src.infra.db.models.outbox import OutboxMessageModel
+from src.infra.projections.member_reconciliation import MemberReconciliationProjection
 from tests.factories.events import make_event
+from tests.factories.history import observation, roles
+from tests.fixtures.member_reassessment import EVIDENCE, MEMBER
 
 
 async def test_review_stream_is_private_versioned_and_bound_to_one_member(
@@ -246,3 +268,136 @@ async def test_open_and_extend_review_from_stored_observations(
             )
             is None
         )
+
+
+async def test_add_and_finish_join_review_after_role_change(
+    queue_request: AsyncContainer,
+    decision: FinishMemberReconciliationCommand,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    store = await queue_request.get(EventStore)
+    opening = await queue_request.get(OpenMemberReconciliationCommandHandler)
+    addition = await queue_request.get(AddMemberReconciliationEvidenceCommandHandler)
+    finish = await queue_request.get(FinishMemberReconciliationCommandHandler)
+    key = replace(
+        MEMBER,
+        aggregate_type=AggregateType.MEMBER_RECONCILIATION,
+        entity_id=str(decision.decision_id),
+    )
+
+    async with session.begin():
+        member = await store.find_stream(MEMBER)
+        evidence = await store.find_stream(EVIDENCE)
+        review = await store.find_stream(key)
+        assert member is not None and evidence is not None and review is not None
+        (fact,) = await store.load(member)
+        (original,) = await store.load(evidence)
+        assert isinstance(original, MemberJoinTimeObservedDomainEvent)
+
+        aggregate = GuildMemberAggregate.rehydrate([fact])
+        seen = replace(observation(original.key, 3), source=Source.RECONCILIATION)
+
+        for event in MemberEventFactory.role_changes(
+            aggregate, seen, fact.id, roles("33")
+        ):
+            aggregate.observe(event)
+
+        await store.save(
+            aggregate.pull_events(), expected_version=aggregate.loaded_version
+        )
+        confirmation = MemberJoinTimeObservedDomainEvent(
+            aggregate_id=evidence,
+            aggregate_version=AggregateVersion(2),
+            key=original.key,
+            evidence=MemberJoinEvidence(
+                observation=seen, joined_at=original.evidence.joined_at
+            ),
+        )
+        await store.save([confirmation], expected_version=AggregateVersion(1))
+
+    stale = OpenMemberReconciliationCommand(
+        guild_id="11",
+        user_id="22",
+        fact_id=fact.id,
+        expected_member_version=1,
+        action="correct",
+        evidence_ids=frozenset({original.evidence.observation.observation_id}),
+        occurred_at=original.evidence.joined_at,
+    )
+    add = AddMemberReconciliationEvidenceCommand(
+        guild_id="11",
+        user_id="22",
+        decision_id=decision.decision_id,
+        expected_review_version=1,
+        evidence_id=seen.observation_id,
+    )
+    decision = replace(
+        decision,
+        expected_review_version=2,
+        expected_evidence_version=2,
+        decided_at=seen.observed_at,
+    )
+
+    async with session.begin():
+        with pytest.raises(MemberReviewConflictException):
+            await opening.handle(stale)
+
+        await addition.handle(add)
+
+    async with session.begin():
+        await finish.handle(decision)
+
+    async with session.begin():
+        await addition.handle(add)
+        await finish.handle(decision)
+        restored = MemberReconciliationAggregate.rehydrate(await store.load(review))
+        assert restored.proposal is not None
+        assert restored.proposal.expected_version == AggregateVersion(1)
+        result = restored.result
+        assert isinstance(result, MemberReconciliationAcceptedDomainEvent)
+        assert result.member_version == AggregateVersion(2)
+        assert result.supports is not None
+        assert {
+            item.observation_id for item in result.supports
+        } == restored.evidence_ids
+        history = await store.load(member)
+        assert len(history) == 3
+        current = GuildMemberAggregate.rehydrate(history)
+        assert current.roles == roles("33")
+        assert current.joined_at == original.evidence.joined_at
+        assert len(list(await session.scalars(select(OutboxMessageModel)))) == 1
+
+        trigger = MemberEvidenceInvalidatedDomainEvent(
+            aggregate_id=evidence,
+            aggregate_version=AggregateVersion(3),
+            key=original.key,
+            observation_id=seen.observation_id,
+            reason="incorrect_source",
+        )
+        await store.save([trigger], expected_version=AggregateVersion(2))
+
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.downgrade, config, "0014")
+    await asyncio.to_thread(command.upgrade, config, "head")
+
+    projection = await queue_request.get(MemberReconciliationProjection)
+
+    async with session.begin():
+        dependency = await session.get(MemberReconciliationDependencyModel, result.id)
+        assert dependency is not None
+        assert dependency.time_event_id == history[-1].id
+        assert dependency.membership_id == fact.id
+        assert (
+            await session.get(MemberReassessmentJobModel, (result.id, trigger.id))
+            is not None
+        )
+
+        await projection.rebuild(original.key, store)
+        rebuilt = await session.get(MemberReconciliationDependencyModel, result.id)
+        assert rebuilt is not None
+        assert rebuilt.time_event_id == history[-1].id
+
+        misplaced = replace(history[-1], aggregate_version=AggregateVersion(2))
+
+        with pytest.raises(CorruptedStreamException):
+            await projection.apply([result, misplaced])

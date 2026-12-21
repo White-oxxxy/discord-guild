@@ -29,6 +29,9 @@ from src.application.command.member.reassess_member_reconciliation.handler impor
     ReassessMemberReconciliationCommandHandler,
 )
 from src.application.command.member.reconciliation import MemberTransitionRecovery
+from src.application.command.member.reevaluate_member_reconciliation.handler import (
+    ReevaluateMemberReconciliationCommandHandler,
+)
 from src.application.command.member.register_member_evidence.handler import (
     RegisterMemberEvidenceHandler,
 )
@@ -66,6 +69,9 @@ class CommandsProvider(Provider):
     )
     reassess_member_reconciliation = provide(
         ReassessMemberReconciliationCommandHandler, scope=Scope.REQUEST
+    )
+    reevaluate_member_reconciliation = provide(
+        ReevaluateMemberReconciliationCommandHandler, scope=Scope.REQUEST
     )
     revision_validator = provide(MemberRevisionCommandValidator, scope=Scope.APP)
     history_coverage_check = provide(HistoryCoverageCheck, scope=Scope.REQUEST)

@@ -57,6 +57,7 @@ from src.domain.event.member_reconciliation import (
     MemberReassessmentTriggeredDomainEvent,
     MemberReconciliationAcceptedDomainEvent,
     MemberReconciliationEvidenceAddedDomainEvent,
+    MemberReconciliationRejectedDomainEvent,
 )
 from src.domain.event_store.base import (
     AggregateType,
@@ -309,7 +310,7 @@ async def test_serialization_failure_repeats_the_entire_decision(
 
 
 @pytest.mark.parametrize("change", ["invalidate", "first_evidence", "member", "review"])
-async def test_finish_conflicts_with_committed_change_before_save(
+async def test_finish_rechecks_committed_change_before_save(
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
     change: str,
@@ -346,7 +347,14 @@ async def test_finish_conflicts_with_committed_change_before_save(
         other = await request.get(EventStore)
         writer = await request.get(AsyncSession)
 
+        committed = False
+
         async def commit_change(*args: object, **kwargs: object) -> object:
+            nonlocal committed
+
+            if committed:
+                return DEFAULT
+
             async with writer.begin():
                 owner = fact.observation.key
 
@@ -386,22 +394,42 @@ async def test_finish_conflicts_with_committed_change_before_save(
                 event.aggregate_version = version.bump()
                 await other.save([event], expected_version=version)
 
+            committed = True
             return DEFAULT
 
-        with (
-            patch.object(
-                store, "save_batch", wraps=store.save_batch, side_effect=commit_change
-            ) as save,
-            pytest.raises((MemberReviewConflictException, OptimisticLockException)),
-        ):
-            await retry.run(execute)
+        with patch.object(
+            store, "save_batch", wraps=store.save_batch, side_effect=commit_change
+        ) as save:
+            if change == "member":
+                try:
+                    await retry.run(execute)
+                except OptimisticLockException:
+                    await retry.run(execute)
 
-        save.assert_awaited_once()
+                assert save.await_count == 2
+
+            else:
+                with pytest.raises(
+                    (MemberReviewConflictException, OptimisticLockException)
+                ):
+                    await retry.run(execute)
+
+                save.assert_awaited_once()
+
+        assert committed
 
     async with session.begin():
         history = await store.load(review)
-        assert MemberReconciliationAggregate.rehydrate(history).result is None
-        assert len(history) == (2 if change == "review" else 1)
+        result = MemberReconciliationAggregate.rehydrate(history).result
+
+        if change == "member":
+            assert isinstance(result, MemberReconciliationRejectedDomainEvent)
+            assert result.member_version == AggregateVersion(2)
+            assert result.reason == "invalid_time_order"
+        else:
+            assert result is None
+
+        assert len(history) == (2 if change in {"review", "member"} else 1)
         assert len(await store.load(member)) == (2 if change == "member" else 1)
         assert await journal.latest_position("11") == (2 if change == "member" else 1)
         assert await session.scalar(select(OutboxMessageModel)) is None
@@ -809,6 +837,12 @@ async def test_dependencies_rebuild_from_existing_decision_and_filter_scope(
         assert isinstance(correction, MembershipCorrectedDomainEvent)
         assert await reader.candidates(trigger) == expected
         messages = list(await session.scalars(select(OutboxMessageModel.event_id)))
+        await session.execute(
+            text(
+                "UPDATE domain_events SET payload = payload - 'member_version' WHERE event_id = :result"
+            ),
+            {"result": reassessment.result_event_id},
+        )
 
     config = Config("alembic.ini")
     await asyncio.to_thread(command.downgrade, config, "0014")
@@ -981,7 +1015,7 @@ async def test_retraction_jobs_rollback_and_only_match_the_original_period(
 
     config = Config("alembic.ini")
     await asyncio.to_thread(command.downgrade, config, "0015")
-    await asyncio.to_thread(command.upgrade, config, "0016")
+    await asyncio.to_thread(command.upgrade, config, "head")
 
     async with session.begin():
         assert set(await session.scalars(jobs)) == expected
@@ -999,7 +1033,7 @@ async def test_job_migration_skips_trigger_already_linked_to_review(
 
     config = Config("alembic.ini")
     await asyncio.to_thread(command.downgrade, config, "0015")
-    await asyncio.to_thread(command.upgrade, config, "0016")
+    await asyncio.to_thread(command.upgrade, config, "head")
 
     async with session.begin():
         assert await session.scalar(select(MemberReassessmentJobModel)) is None

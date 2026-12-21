@@ -12,6 +12,9 @@ from src.application.command.member.open_member_reconciliation.command import (
 from src.application.command.member.reassess_member_reconciliation.command import (
     ReassessMemberReconciliationCommand,
 )
+from src.application.command.member.reevaluate_member_reconciliation.command import (
+    ReevaluateMemberReconciliationCommand,
+)
 from src.application.command.member.review.exception import (
     InvalidMemberReviewCommandException,
     MemberReviewConflictException,
@@ -39,6 +42,7 @@ type MemberReviewCommand = (
     | AddMemberReconciliationEvidenceCommand
     | FinishMemberReconciliationCommand
     | ReassessMemberReconciliationCommand
+    | ReevaluateMemberReconciliationCommand
 )
 
 
@@ -52,6 +56,12 @@ class MemberReviewCommandValidator:
             or command.decision_id.version != 7
         ):
             raise InvalidMemberReviewCommandException()
+
+        if isinstance(command, ReevaluateMemberReconciliationCommand):
+            if not utc(command.decided_at):
+                raise InvalidMemberReviewCommandException()
+
+            return
 
         if isinstance(command, ReassessMemberReconciliationCommand):
             if (
@@ -105,7 +115,10 @@ class MemberReviewCommandValidator:
         proposal: MemberRevisionProposal,
         history: list[DomainEvent],
     ) -> GuildMemberFactDomainEvent:
-        if len(history) != proposal.expected_version.value:
+        if (
+            isinstance(command, OpenMemberReconciliationCommand)
+            and len(history) != proposal.expected_version.value
+        ):
             raise MemberReviewConflictException()
 
         target = next(

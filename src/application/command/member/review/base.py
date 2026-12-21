@@ -1,6 +1,5 @@
 import logging
 from dataclasses import dataclass, replace
-from uuid import UUID
 
 from src.application.command.base import BaseCommandHandler
 from src.application.command.member.review.exception import (
@@ -17,9 +16,15 @@ from src.domain.aggregates.member_reconciliation.base import (
 )
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import GuildMemberFactDomainEvent
-from src.domain.event_store.base import AggregateType, EventStore, StreamKey
+from src.domain.event.member_reconciliation import MemberReconciliationOpenedDomainEvent
+from src.domain.event_store.base import (
+    AggregateType,
+    EventStore,
+    StreamAppend,
+    StreamKey,
+)
 from src.domain.event_store.exception import CorruptedStreamException
-from src.domain.values.member.base import MemberKey
+from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.member.reconciliation import MemberRevisionProposal
 
 
@@ -50,41 +55,59 @@ class MemberReviewHandler[T: MemberReviewCommand](BaseCommandHandler[T]):
         )
 
     async def _load(self, command: T) -> MemberReconciliationAggregate | None:
+        history = await self._load_review_history(command)
+
+        return MemberReconciliationAggregate.rehydrate(history) if history else None
+
+    async def _load_review_history(self, command: T) -> list[DomainEvent]:
         stream = await self._event_store.find_stream(self._key(command))
 
         if stream is None:
-            return None
+            return []
 
         history = await self._event_store.load(stream)
 
         if not history:
-            return None
+            return []
 
-        review = MemberReconciliationAggregate.rehydrate(history)
+        opened = history[0]
 
         if (
-            review.id != stream
-            or review.decision_id != command.decision_id
-            or review.key is None
-            or review.key.guild_id.value != command.guild_id
+            not isinstance(opened, MemberReconciliationOpenedDomainEvent)
+            or opened.aggregate_id != stream
+            or opened.decision_id != command.decision_id
+            or opened.key.guild_id.value != command.guild_id
         ):
             raise CorruptedStreamException()
 
-        if review.key.user_id.value != command.user_id:
+        if opened.key.user_id.value != command.user_id:
             raise MemberReviewConflictException()
 
-        return review
+        return history
 
-    async def _check_sources(
+    @staticmethod
+    def _member_key(command: T) -> StreamKey:
+        return StreamKey(
+            aggregate_type=AggregateType.GUILD_MEMBER,
+            guild_id=command.guild_id,
+            entity_id=command.user_id,
+        )
+
+    def _source_versions(
         self,
         command: T,
-        proposal: MemberRevisionProposal,
-        identities: frozenset[UUID],
-    ) -> MemberKey:
-        history, target, stream = await self._load_sources(command, proposal)
-        self._validator.validate_sources(target, history, stream, identities)
+        history: list[DomainEvent],
+        stream: MemberEvidenceAggregate | None,
+    ) -> dict[StreamKey, AggregateVersion]:
+        member = self._member_key(command)
+        evidence = replace(member, aggregate_type=AggregateType.MEMBER_EVIDENCE)
 
-        return target.observation.key
+        return {
+            member: AggregateVersion(len(history)),
+            evidence: stream.current_version
+            if stream is not None
+            else AggregateVersion.initial(),
+        }
 
     async def _load_sources(
         self,
@@ -93,11 +116,7 @@ class MemberReviewHandler[T: MemberReviewCommand](BaseCommandHandler[T]):
     ) -> tuple[
         list[DomainEvent], GuildMemberFactDomainEvent, MemberEvidenceAggregate | None
     ]:
-        key = StreamKey(
-            aggregate_type=AggregateType.GUILD_MEMBER,
-            guild_id=command.guild_id,
-            entity_id=command.user_id,
-        )
+        key = self._member_key(command)
         member = await self._event_store.find_stream(key)
 
         if member is None:
@@ -126,9 +145,16 @@ class MemberReviewHandler[T: MemberReviewCommand](BaseCommandHandler[T]):
 
         return history, target, stream
 
-    async def _save(self, review: MemberReconciliationAggregate) -> None:
-        entries = await self._event_store.save(
-            review.pull_events(), expected_version=review.loaded_version
+    async def _save(
+        self,
+        review: MemberReconciliationAggregate,
+        versions: dict[StreamKey, AggregateVersion],
+    ) -> None:
+        append = StreamAppend(
+            events=review.pull_events(), expected_version=review.loaded_version
+        )
+        entries = await self._event_store.save_batch(
+            [append], expected_versions=versions
         )
 
         if entries:

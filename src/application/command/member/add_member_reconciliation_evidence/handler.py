@@ -9,9 +9,13 @@ from src.application.command.member.review.base import MemberReviewHandler
 from src.application.command.member.review.exception import (
     MemberReviewConflictException,
 )
+from src.domain.aggregates.member_reconciliation.exception import (
+    ReconciliationConflictException,
+)
 from src.domain.event.member_reconciliation import (
     MemberReconciliationEvidenceAddedDomainEvent,
 )
+from src.domain.validators.member_reconciliation import MemberReconciliationValidator
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +27,8 @@ logger = logging.getLogger(__name__)
 class AddMemberReconciliationEvidenceCommandHandler(
     MemberReviewHandler[AddMemberReconciliationEvidenceCommand]
 ):
+    _context_validator: MemberReconciliationValidator
+
     @override
     async def handle(self, command: AddMemberReconciliationEvidenceCommand) -> None:
         context = self._log_context(logger, command)
@@ -44,9 +50,20 @@ class AddMemberReconciliationEvidenceCommandHandler(
             ):
                 raise MemberReviewConflictException()
 
-            await self._check_sources(
-                command, review.proposal, frozenset({command.evidence_id})
+            history, target, evidence = await self._load_sources(
+                command, review.proposal
             )
+
+            try:
+                self._context_validator.validate_review_context(review, history, ())
+            except ReconciliationConflictException as error:
+                raise MemberReviewConflictException() from error
+
+            self._validator.validate_sources(
+                target, history, evidence, frozenset({command.evidence_id})
+            )
+            versions = self._source_versions(command, history, evidence)
+
             review.observe(
                 MemberReconciliationEvidenceAddedDomainEvent(
                     aggregate_id=review.id,
@@ -56,4 +73,4 @@ class AddMemberReconciliationEvidenceCommandHandler(
                 )
             )
 
-            await self._save(review)
+            await self._save(review, versions)

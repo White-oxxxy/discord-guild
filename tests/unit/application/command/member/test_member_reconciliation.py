@@ -23,6 +23,12 @@ from src.application.command.member.open_member_reconciliation.command import (
 from src.application.command.member.open_member_reconciliation.handler import (
     OpenMemberReconciliationCommandHandler,
 )
+from src.application.command.member.reevaluate_member_reconciliation.command import (
+    ReevaluateMemberReconciliationCommand,
+)
+from src.application.command.member.reevaluate_member_reconciliation.handler import (
+    ReevaluateMemberReconciliationCommandHandler,
+)
 from src.application.command.member.review.exception import (
     InvalidMemberReviewCommandException,
     MemberReviewConflictException,
@@ -42,6 +48,7 @@ from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.event_store.exception import OptimisticLockException
 from src.domain.factories.member_reconciliation import MemberReconciliationEventFactory
 from src.domain.policies.member_evidence import MemberEvidencePolicy
+from src.domain.validators.member_reconciliation import MemberReconciliationValidator
 from src.domain.values.aggregate import AggregateVersion
 from tests.factories.events import make_event
 
@@ -85,7 +92,9 @@ def opening(store: AsyncMock) -> OpenMemberReconciliationCommandHandler:
 @pytest.fixture
 def addition(store: AsyncMock) -> AddMemberReconciliationEvidenceCommandHandler:
     return AddMemberReconciliationEvidenceCommandHandler(
-        _event_store=store, _validator=MemberReviewCommandValidator()
+        _context_validator=MemberReconciliationValidator(),
+        _event_store=store,
+        _validator=MemberReviewCommandValidator(),
     )
 
 
@@ -152,6 +161,7 @@ async def test_missing_or_unrelated_sources_do_not_create_review(
 
     store.get_or_create_stream.assert_not_awaited()
     store.save.assert_not_awaited()
+    store.save_batch.assert_not_awaited()
 
 
 async def test_replays_after_completion_ignore_later_changes_to_member(
@@ -210,6 +220,7 @@ async def test_replays_after_completion_ignore_later_changes_to_member(
 
     store.load_many.assert_not_awaited()
     store.save.assert_not_awaited()
+    store.save_batch.assert_not_awaited()
 
 
 async def test_add_requires_open_review_and_current_versions(
@@ -258,6 +269,7 @@ async def test_add_requires_open_review_and_current_versions(
 
     store.get_or_create_stream.assert_not_awaited()
     store.save.assert_not_awaited()
+    store.save_batch.assert_not_awaited()
 
 
 async def test_racing_open_does_not_overwrite_existing_decision(
@@ -271,14 +283,22 @@ async def test_racing_open_does_not_overwrite_existing_decision(
     store.get_or_create_stream.return_value = (
         MemberReconciliationAggregate.new_stream_id()
     )
-    store.save.side_effect = OptimisticLockException()
+    store.save_batch.side_effect = OptimisticLockException()
 
     with pytest.raises(OptimisticLockException):
         await opening.handle(command)
 
-    assert (
-        store.save.await_args.kwargs["expected_version"] == AggregateVersion.initial()
-    )
+    (append,) = store.save_batch.await_args.args[0]
+    assert append.expected_version == AggregateVersion.initial()
+    assert {
+        key.aggregate_type: version.value
+        for key, version in store.save_batch.await_args.kwargs[
+            "expected_versions"
+        ].items()
+    } == {
+        AggregateType.GUILD_MEMBER: 1,
+        AggregateType.MEMBER_EVIDENCE: 0,
+    }
 
 
 @pytest.fixture
@@ -341,7 +361,18 @@ async def test_pending_decision_keeps_review_open_without_creating_evidence(
 
     store.get_or_create_stream.assert_not_awaited()
     store.save.assert_not_awaited()
-    store.save_batch.assert_not_awaited()
+    store.save_batch.assert_awaited_once()
+    assert store.save_batch.await_args.args[0] == []
+    assert {
+        key.aggregate_type: version.value
+        for key, version in store.save_batch.await_args.kwargs[
+            "expected_versions"
+        ].items()
+    } == {
+        AggregateType.GUILD_MEMBER: 1,
+        AggregateType.MEMBER_EVIDENCE: 0,
+        AggregateType.MEMBER_RECONCILIATION: 1,
+    }
     bus.publish.assert_not_awaited()
 
 
@@ -444,4 +475,52 @@ async def test_finish_without_revision_and_exact_replay(
 
     store.load_many.assert_awaited_once()
     store.save_batch.assert_awaited_once()
+    bus.publish.assert_not_awaited()
+
+
+async def test_reevaluation_validates_command_and_guards_all_versions_on_no_change(
+    decision: FinishMemberReconciliationCommand,
+    store: AsyncMock,
+    bus: AsyncMock,
+    evidence_policy: MemberEvidencePolicy,
+) -> None:
+    handler = ReevaluateMemberReconciliationCommandHandler(
+        _event_store=store,
+        _event_bus=bus,
+        _factory=MemberReconciliationEventFactory(_policy=evidence_policy),
+        _validator=MemberReviewCommandValidator(),
+    )
+    command = ReevaluateMemberReconciliationCommand(
+        guild_id=decision.guild_id,
+        user_id=decision.user_id,
+        decision_id=decision.decision_id,
+        decided_at=decision.decided_at,
+    )
+
+    for invalid in (
+        replace(command, decision_id=uuid4()),
+        replace(command, decided_at=command.decided_at.replace(tzinfo=None)),
+        replace(command, user_id="0"),
+    ):
+        with pytest.raises(InvalidMemberReviewCommandException):
+            await handler.handle(invalid)
+
+    store.find_stream.assert_not_awaited()
+    store.save_batch.side_effect = OptimisticLockException()
+
+    with pytest.raises(OptimisticLockException):
+        await handler.handle(command)
+
+    store.save_batch.assert_awaited_once()
+    assert store.save_batch.await_args.args[0] == []
+    assert {
+        key.aggregate_type: version.value
+        for key, version in store.save_batch.await_args.kwargs[
+            "expected_versions"
+        ].items()
+    } == {
+        AggregateType.GUILD_MEMBER: 1,
+        AggregateType.MEMBER_EVIDENCE: 0,
+        AggregateType.MEMBER_RECONCILIATION: 1,
+    }
     bus.publish.assert_not_awaited()

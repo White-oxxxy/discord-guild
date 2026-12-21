@@ -40,16 +40,21 @@ class OpenMemberReconciliationCommandHandler(
                 context.unchanged = True
                 return
 
-            owner = await self._check_sources(command, proposal, proposal.evidence_ids)
+            history, target, evidence = await self._load_sources(command, proposal)
+            self._validator.validate_sources(
+                target, history, evidence, proposal.evidence_ids
+            )
+            versions = self._source_versions(command, history, evidence)
+
             stream = await self._event_store.get_or_create_stream(self._key(command))
             review = MemberReconciliationAggregate(id=stream)
             review.observe(
                 MemberReconciliationOpenedDomainEvent(
                     aggregate_id=stream,
-                    key=owner,
+                    key=target.observation.key,
                     decision_id=command.decision_id,
                     proposal=proposal,
                 )
             )
 
-            await self._save(review)
+            await self._save(review, versions)

@@ -22,6 +22,9 @@ from src.application.command.member.reassess_member_reconciliation.handler impor
     ReassessMemberReconciliationCommandHandler,
 )
 from src.application.command.member.reconciliation import MemberTransitionRecovery
+from src.application.command.member.reevaluate_member_reconciliation.handler import (
+    ReevaluateMemberReconciliationCommandHandler,
+)
 from src.application.command.member.register_member_evidence.handler import (
     RegisterMemberEvidenceHandler,
 )
@@ -75,6 +78,7 @@ async def test_member_dependencies_across_requests(container: AsyncContainer) ->
         AddMemberReconciliationEvidenceCommandHandler,
         FinishMemberReconciliationCommandHandler,
         ReassessMemberReconciliationCommandHandler,
+        ReevaluateMemberReconciliationCommandHandler,
         ReviseMemberHistoryCommandHandler,
         DirectoryObservationHandler,
     )
