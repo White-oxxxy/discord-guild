@@ -34,14 +34,17 @@ from tests.ioc.database import engine_provider
 
 
 @pytest.fixture
-async def queue_request(migration_engine: AsyncEngine) -> AsyncIterator[AsyncContainer]:
-    await asyncio.to_thread(command.upgrade, Config("alembic.ini"), "head")
+async def queue_request(
+    migration_engine: AsyncEngine, shared_queue_database: str | None
+) -> AsyncIterator[AsyncContainer]:
+    if shared_queue_database is None:
+        await asyncio.to_thread(command.upgrade, Config("alembic.ini"), "head")
 
     async with (
         create_container(engine_provider(migration_engine)) as app,
-        app() as request,
+        app() as scope,
     ):
-        yield request
+        yield scope
 
 
 @pytest.fixture

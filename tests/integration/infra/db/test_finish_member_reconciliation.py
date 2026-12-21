@@ -809,6 +809,7 @@ async def test_dependency_index_finds_loss_of_later_independent_evidence(
             assert len(list(await session.scalars(select(OutboxMessageModel)))) == 2
 
 
+@pytest.mark.migrated_queue
 async def test_dependencies_rebuild_from_existing_decision_and_filter_scope(
     reassessment: ReassessMemberReconciliationCommand,
     queue_request: AsyncContainer,
@@ -929,6 +930,7 @@ async def test_repeated_enqueue_preserves_job_state_and_survives_projection_rebu
         assert stored.next_attempt_at == scheduled
 
 
+@pytest.mark.migrated_queue
 async def test_retraction_jobs_rollback_and_only_match_the_original_period(
     decision: FinishMemberReconciliationCommand,
     queue_request: AsyncContainer,
@@ -1021,6 +1023,7 @@ async def test_retraction_jobs_rollback_and_only_match_the_original_period(
         assert set(await session.scalars(jobs)) == expected
 
 
+@pytest.mark.migrated_queue
 async def test_job_migration_skips_trigger_already_linked_to_review(
     queue_request: AsyncContainer,
     reassessment: ReassessMemberReconciliationCommand,

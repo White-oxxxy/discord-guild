@@ -270,6 +270,7 @@ async def test_open_and_extend_review_from_stored_observations(
         )
 
 
+@pytest.mark.migrated_queue
 async def test_add_and_finish_join_review_after_role_change(
     queue_request: AsyncContainer,
     decision: FinishMemberReconciliationCommand,

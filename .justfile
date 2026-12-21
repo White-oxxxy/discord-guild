@@ -47,6 +47,12 @@ run-logs-docker:
     just --justfile "{{ infrastructure }}/.justfile" vector-up
     {{ compose }} -f docker_compose/app.yaml run --build --rm -T app
 
+test-db-list:
+    uv run --locked python -m tests.database
+
+test-db-clean $database:
+    uv run --locked python -m tests.database --clean "$database"
+
 test:
     uv run --locked pytest --cov=src --ignore-glob='*_load.py'
 

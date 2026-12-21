@@ -1,10 +1,12 @@
 import json
 import os
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from uuid import uuid4
 
 import pytest
+import pytest_asyncio
 from dishka import AsyncContainer
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
@@ -15,7 +17,9 @@ from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.config_loader import load_config
 from src.infra.db.factory import CockroachEngineFactory
+from src.infra.db.models.base import BaseModel
 from src.infra.db.settings import CockroachSettings
+from tests.database import mark_database
 from tests.ioc.database import engine_provider
 
 
@@ -57,17 +61,67 @@ def database_schema() -> str:
     return f"test_{uuid4().hex}"
 
 
+@asynccontextmanager
+async def _temporary_database(cockroach_url: str, name: str) -> AsyncIterator[None]:
+    admin = create_async_engine(cockroach_url)
+
+    try:
+        async with admin.begin() as connection:
+            await connection.exec_driver_sql(f"CREATE DATABASE {name}")
+
+        try:
+            if os.getenv("TEST_COCKROACH_URL"):
+                async with admin.begin() as connection:
+                    await mark_database(connection, name)
+
+            yield
+        finally:
+            async with admin.begin() as connection:
+                await connection.exec_driver_sql(f"DROP DATABASE {name} CASCADE")
+    finally:
+        await admin.dispose()
+
+
+@pytest_asyncio.fixture(scope="session", loop_scope="session")
+async def queue_database(cockroach_url: str) -> AsyncIterator[str]:
+    name = f"test_queue_{uuid4().hex}"
+
+    async with _temporary_database(cockroach_url, name):
+        engine = create_async_engine(make_url(cockroach_url).set(database=name))
+
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(
+                    BaseModel.metadata.create_all, checkfirst=False
+                )
+        finally:
+            await engine.dispose()
+
+        yield name
+
+
+@pytest.fixture
+def shared_queue_database(request: pytest.FixtureRequest) -> str | None:
+    if (
+        "queue_request" not in request.fixturenames
+        or os.getenv("GUILD_LOAD_TESTS") == "1"
+        or request.node.get_closest_marker("migrated_queue") is not None
+    ):
+        return None
+
+    return request.getfixturevalue("queue_database")
+
+
 @pytest.fixture
 async def migration_engine(
     cockroach_url: str,
     database_schema: str,
+    shared_queue_database: str | None,
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[AsyncEngine]:
-    url = make_url(cockroach_url)
-    admin = create_async_engine(url)
-    engine = create_async_engine(url.set(database=database_schema))
-
+    name = shared_queue_database or database_schema
+    url = make_url(cockroach_url).set(database=name)
     monkeypatch.setenv("CONFIG_PATH", str(config_path))
     monkeypatch.setenv("COCKROACH_PASSWORD", url.password or "")
     config_path.write_text(f"""
@@ -75,24 +129,27 @@ async def migration_engine(
 host = {json.dumps(url.host)}
 port = {url.port or 26257}
 user = {json.dumps(url.username)}
-database = "{database_schema}"
+database = "{name}"
 """)
 
-    try:
-        async with admin.begin() as connection:
-            await connection.exec_driver_sql(f"CREATE DATABASE {database_schema}")
+    database = (
+        nullcontext()
+        if shared_queue_database
+        else _temporary_database(cockroach_url, name)
+    )
+
+    async with database:
+        engine = create_async_engine(url)
 
         try:
+            if shared_queue_database:
+                async with engine.begin() as connection:
+                    for table in reversed(BaseModel.metadata.sorted_tables):
+                        await connection.execute(table.delete())
+
             yield engine
         finally:
             await engine.dispose()
-
-            async with admin.begin() as connection:
-                await connection.exec_driver_sql(
-                    f"DROP DATABASE {database_schema} CASCADE"
-                )
-    finally:
-        await admin.dispose()
 
 
 @pytest.fixture

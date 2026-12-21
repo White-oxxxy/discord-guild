@@ -67,6 +67,7 @@ from tests.fixtures.member_reassessment import (
 )
 
 
+@pytest.mark.migrated_queue
 async def test_reevaluation_rolls_back_and_publishes_late_confirmation_once(
     reassessment: ReassessMemberReconciliationCommand,
     queue_request: AsyncContainer,
@@ -203,6 +204,7 @@ async def test_reevaluation_rolls_back_and_publishes_late_confirmation_once(
         assert await session.scalar(jobs) is None
 
 
+@pytest.mark.migrated_queue
 async def test_open_review_migration_rebuild_and_trigger_scope(
     reassessment: ReassessMemberReconciliationCommand,
     queue_request: AsyncContainer,
