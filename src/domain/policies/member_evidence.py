@@ -9,17 +9,22 @@ from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
 from src.domain.aggregates.member_reconciliation.base import (
     MemberReconciliationAggregate,
 )
+from src.domain.aggregates.member_reconciliation.exception import (
+    ReconciliationConflictException,
+)
 from src.domain.event.base import DomainEvent
 from src.domain.event.member import (
     GuildMemberDomainEvent,
     GuildMemberFactDomainEvent,
     GuildMemberLeftDomainEvent,
     GuildMemberOpeningDomainEvent,
+    MemberFactTimeRevokedDomainEvent,
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
     MemberRoleRemovedDomainEvent,
 )
+from src.domain.event.member_reconciliation import MemberReassessmentOpenedDomainEvent
 from src.domain.policies.member_revision import MemberRevisionPolicy
 from src.domain.validators.member_reconciliation import MemberReconciliationValidator
 from src.domain.validators.member_revision import MemberRevisionValidator
@@ -86,6 +91,54 @@ class MemberEvidencePolicy:
             for period, observation in MemberEvidencePolicy.presence_keys(active)
             if period == membership_id
         }
+
+    @staticmethod
+    def presence_evidence(
+        active: Iterable[GuildMemberFactDomainEvent],
+        stream: MemberEvidenceAggregate,
+        membership_id: UUID,
+    ) -> tuple[MemberJoinEvidence, ...]:
+        observations = MemberEvidencePolicy.presence_observations(active, membership_id)
+        confirmations = (
+            item
+            for (_, period), item in stream.confirmed.items()
+            if period == membership_id
+        )
+
+        return tuple(
+            item
+            for item in (*stream.active, *confirmations)
+            if item.observation in observations
+        )
+
+    def late_confirmations(
+        self,
+        opened: MemberReassessmentOpenedDomainEvent,
+        history: Sequence[DomainEvent],
+        stream: MemberEvidenceAggregate,
+    ) -> frozenset[UUID]:
+        if stream.key is not None and stream.key != opened.key:
+            raise ReconciliationConflictException()
+
+        self._validator.validate_history(history, opened.key)
+        self._validator.validate_revocation(opened, history)
+
+        proposal = opened.proposal
+        revisions = MemberRevisionValidator(history, stored_version=len(history))
+
+        if not isinstance(
+            revisions.active.get(proposal.fact_id), GuildMemberOpeningDomainEvent
+        ):
+            return frozenset()
+
+        candidates = self.presence_evidence(
+            revisions.active.values(), stream, proposal.fact_id
+        )
+
+        if any(item.joined_at != proposal.occurred_at for item in candidates):
+            return frozenset()
+
+        return frozenset(item.observation.observation_id for item in candidates)
 
     @staticmethod
     def select_joins(
@@ -181,6 +234,13 @@ class MemberEvidencePolicy:
         known = revisions.times.get(origin.id)
 
         if known is not None and known != at:
+            return EvidenceVerdict.PENDING
+
+        if known is None and any(
+            isinstance(event, MemberFactTimeRevokedDomainEvent)
+            and event.fact_id == origin.id
+            for event in history[proposal.expected_version.value :]
+        ):
             return EvidenceVerdict.PENDING
 
         try:

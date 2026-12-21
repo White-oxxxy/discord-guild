@@ -49,6 +49,7 @@ class MemberReconciliationFinishedDomainEvent(MemberReconciliationDomainEvent):
     decided_at: datetime
     review_version: AggregateVersion
     evidence_version: AggregateVersion
+    member_version: AggregateVersion | None = None
 
 
 @dataclass(

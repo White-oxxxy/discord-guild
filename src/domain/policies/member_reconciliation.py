@@ -46,6 +46,7 @@ def is_repeat(
                 or result.decided_at != event.decided_at
                 or result.review_version != event.review_version
                 or result.evidence_version != event.evidence_version
+                or result.member_version != event.member_version
             ):
                 return False
 

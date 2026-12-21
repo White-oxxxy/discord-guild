@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     )
     from src.domain.event.base import DomainEvent
     from src.domain.event.member_reconciliation import (
+        MemberReassessmentOpenedDomainEvent,
         MemberReconciliationFinishedDomainEvent,
     )
     from src.domain.values.member.base import MemberKey
@@ -96,6 +97,12 @@ class MemberReconciliationValidator:
 
         require_utc(event.decided_at)
 
+        if (
+            event.member_version is not None
+            and event.member_version < proposal.expected_version
+        ):
+            raise InvalidReconciliationEventException()
+
         if isinstance(event, MemberReconciliationRejectedDomainEvent):
             if not non_blank(event.reason):
                 raise InvalidReconciliationEventException()
@@ -160,7 +167,7 @@ class MemberReconciliationValidator:
             proposal is None
             or review.key is None
             or review.result is not None
-            or len(history) != proposal.expected_version.value
+            or len(history) < proposal.expected_version.value
         ):
             raise ReconciliationConflictException()
 
@@ -173,7 +180,63 @@ class MemberReconciliationValidator:
 
         self.validate_history(history, review.key)
 
+        if len(history) > proposal.expected_version.value:
+            self._validate_extended_history(proposal, history)
+
         return proposal
+
+    @staticmethod
+    def validate_revocation(
+        opened: MemberReassessmentOpenedDomainEvent,
+        history: Sequence[DomainEvent],
+    ) -> None:
+        from src.domain.event.member import (
+            MemberFactTimeRevokedDomainEvent,
+            MembershipCorrectedDomainEvent,
+        )
+
+        proposal = opened.proposal
+        index = proposal.expected_version.value - 1
+        if index >= len(history):
+            raise ReconciliationConflictException()
+
+        revoked = history[index]
+
+        if (
+            not isinstance(revoked, MemberFactTimeRevokedDomainEvent)
+            or revoked.fact_id != proposal.fact_id
+            or revoked.observation.observation_id != opened.id
+        ):
+            raise ReconciliationConflictException()
+
+        if not any(
+            isinstance(event, MembershipCorrectedDomainEvent)
+            and event.id == revoked.time_event_id
+            and event.fact_id == proposal.fact_id
+            and event.observation.observation_id == opened.reference.result_event_id
+            and event.occurred_at == proposal.occurred_at
+            for event in history[:index]
+        ):
+            raise ReconciliationConflictException()
+
+    @staticmethod
+    def _validate_extended_history(
+        proposal: MemberRevisionProposal,
+        history: Sequence[DomainEvent],
+    ) -> None:
+        from src.domain.event.member import GuildMemberOpeningDomainEvent
+        from src.domain.values.member.reconciliation import RevisionAction
+
+        if proposal.action is not RevisionAction.CORRECT:
+            raise ReconciliationConflictException()
+
+        if not any(
+            isinstance(event, GuildMemberOpeningDomainEvent)
+            and event.id == proposal.fact_id
+            and event.aggregate_version <= proposal.expected_version
+            for event in history
+        ):
+            raise ReconciliationConflictException()
 
     @staticmethod
     def validate_history(history: Sequence[DomainEvent], key: MemberKey) -> None:

@@ -98,8 +98,12 @@ class MemberReassessmentPolicy:
             or proposal is None
             or review.key is None
             or result.evidence_version > expected_evidence_version
-            or proposal.expected_version >= expected_member_version
         ):
+            raise ReconciliationConflictException()
+
+        member_version = result.member_version or proposal.expected_version
+
+        if member_version >= expected_member_version:
             raise ReconciliationConflictException()
 
         MemberReconciliationValidator.validate_history(history, review.key)
@@ -109,7 +113,7 @@ class MemberReassessmentPolicy:
         if proposal.action is not RevisionAction.CORRECT:
             return ReassessmentVerdict.MANUAL
 
-        applied = history[proposal.expected_version.value]
+        applied = history[member_version.value]
 
         if (
             not isinstance(applied, MembershipCorrectedDomainEvent)
@@ -133,7 +137,12 @@ class MemberReassessmentPolicy:
             raise ReconciliationConflictException()
 
         if not self._is_related(
-            proposal, result, history, evidence_history, trigger_event_id
+            proposal,
+            result,
+            history,
+            evidence_history,
+            trigger_event_id,
+            member_version,
         ):
             return ReassessmentVerdict.UNRELATED
 
@@ -148,25 +157,17 @@ class MemberReassessmentPolicy:
         )
         pending = MemberReconciliationAggregate.rehydrate(review_history[:-1])
         supports = self._evidence.assess(
-            pending, history[: proposal.expected_version.value], stream=original
+            pending, history[: member_version.value], stream=original
         )
 
         if supports != result.supports:
             return ReassessmentVerdict.MANUAL
 
-        observations = self._evidence.presence_observations(
-            revisions.active.values(), origin.id
-        )
-        confirmations = (
-            item
-            for (_, period), item in evidence.confirmed.items()
-            if period == origin.id
+        confirmations = self._evidence.presence_evidence(
+            revisions.active.values(), evidence, origin.id
         )
 
-        if any(
-            item.joined_at == applied.occurred_at and item.observation in observations
-            for item in (*evidence.active, *confirmations)
-        ):
+        if any(item.joined_at == applied.occurred_at for item in confirmations):
             return ReassessmentVerdict.KEEP
 
         return UnsupportedJoinTime(result=result, opening=origin, correction=applied)
@@ -178,6 +179,7 @@ class MemberReassessmentPolicy:
         history: Sequence[DomainEvent],
         evidence_history: Sequence[DomainEvent],
         trigger_event_id: UUID,
+        member_version: AggregateVersion,
     ) -> bool:
         facts = {
             fact.id: fact.observation
@@ -221,7 +223,7 @@ class MemberReassessmentPolicy:
 
             identities.add(event.evidence.observation.observation_id)
 
-        changes = history[proposal.expected_version.value + 1 :]
+        changes = history[member_version.value + 1 :]
 
         for change in changes:
             if change.id != trigger_event_id:

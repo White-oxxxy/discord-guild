@@ -26,6 +26,7 @@ from src.domain.event.member_reconciliation import (
     MemberReassessmentOpenedDomainEvent,
     MemberReassessmentTriggeredDomainEvent,
     MemberReconciliationAcceptedDomainEvent,
+    MemberReconciliationEvidenceAddedDomainEvent,
     MemberReconciliationOpenedDomainEvent,
     MemberReconciliationRejectedDomainEvent,
     MemberReconciliationUnchangedDomainEvent,
@@ -166,6 +167,7 @@ def test_pending_review_can_later_accept_join_without_mutating_member(
     )
     assert event.supports == frozenset({support})
     assert event.aggregate_id == review.id
+    assert event.member_version == opening.aggregate_version
     assert event.review_version == review.current_version
     assert event.evidence_version == stream.current_version
     assert event.key == seen.key
@@ -181,12 +183,18 @@ def test_pending_review_can_later_accept_join_without_mutating_member(
         with pytest.raises(InvalidReconciliationEventException):
             review.observe(replace(event, supports=invalid))
 
+    with pytest.raises(InvalidReconciliationEventException):
+        review.observe(replace(event, member_version=AggregateVersion(0)))
+
     review.observe(event)
     restored = MemberReconciliationAggregate.rehydrate(
         [*initial, *review.pull_events()]
     )
     assert restored.result == event
     restored.observe(replace(event))
+
+    with pytest.raises(ReconciliationConflictException):
+        restored.observe(replace(event, member_version=AggregateVersion(2)))
 
     changed = replace(support, original_observation_id=uuid4())
 
@@ -387,6 +395,10 @@ def test_reassess_join_only_after_loss_of_last_support(
     with pytest.raises(ReconciliationConflictException):
         assess(uuid4())
 
+    result.member_version = None
+    assert isinstance(assess(), tuple)
+    result.member_version = AggregateVersion(1)
+
     saved = result.supports
     result.supports = None
     assert assess() is ReassessmentVerdict.MANUAL
@@ -495,6 +507,7 @@ def test_reassessment_merges_triggers_only_for_same_result(
     assert restored.pull_events() == []
 
 
+@pytest.mark.parametrize("open_before_roles", [False, True])
 @pytest.mark.parametrize("whole_period", [False, True])
 def test_reassess_closed_membership_after_group_retraction(
     member: GuildMemberAggregate,
@@ -504,6 +517,7 @@ def test_reassess_closed_membership_after_group_retraction(
     evidence_policy: MemberEvidencePolicy,
     factory: MemberReconciliationEventFactory,
     whole_period: bool,
+    open_before_roles: bool,
 ) -> None:
     key = opening.observation.key
     seen = observation(key, 6)
@@ -522,14 +536,28 @@ def test_reassess_closed_membership_after_group_retraction(
         )
     )
     sources = stream.pull_events()
-    review = _open(
-        key,
-        replace(
-            proposal,
-            expected_version=member.current_version,
-            evidence_ids=frozenset({seen.observation_id}),
-        ),
-    )
+    if open_before_roles:
+        review = _open(key, proposal)
+        assert review.decision_id is not None
+        review.observe(
+            MemberReconciliationEvidenceAddedDomainEvent(
+                aggregate_id=review.id,
+                key=key,
+                decision_id=review.decision_id,
+                evidence_id=seen.observation_id,
+            )
+        )
+
+    else:
+        review = _open(
+            key,
+            replace(
+                proposal,
+                expected_version=member.current_version,
+                evidence_ids=frozenset({seen.observation_id}),
+            ),
+        )
+
     result = factory.from_evidence(
         review,
         history,
@@ -540,6 +568,11 @@ def test_reassess_closed_membership_after_group_retraction(
     )
     assert isinstance(result, MemberReconciliationAcceptedDomainEvent)
     assert result.supports is not None
+    assert review.proposal is not None
+    assert review.proposal.expected_version == AggregateVersion(
+        1 if open_before_roles else 3
+    )
+    assert result.member_version == AggregateVersion(3)
     (support,) = result.supports
     assert support.fact_ids == {first.id, second.id}
     review.observe(result)
@@ -700,16 +733,17 @@ def _reconfirm_closed_join(
     )
     assert confirmation is not None
     stream.observe(confirmation)
-    accepted = factory.from_evidence(
-        linked,
+    (accepted,) = factory.reevaluate(
+        linked.pull_events(),
         history,
         stream=stream,
         decided_at=observation(key, 13).observed_at,
-        expected_review_version=linked.current_version,
-        expected_evidence_version=stream.current_version,
     )
     assert isinstance(accepted, MemberReconciliationAcceptedDomainEvent)
-    linked.observe(accepted)
+    assert accepted.supports is not None
+    (support,) = accepted.supports
+    assert support.original_observation_id == joined.observation.observation_id
+    assert support.observation_id == opening.observation.observation_id
 
     confirmed = MemberRevisionFactory.correction(
         history,
@@ -725,3 +759,266 @@ def _reconfirm_closed_join(
     assert confirmed.revision == revoked.revision + 1
     member.observe(confirmed)
     history.extend(member.pull_events())
+
+
+@pytest.mark.parametrize(
+    "change", ["retraction", "same_time", "different_time", "revoked_time"]
+)
+def test_join_review_evaluates_changes_after_opening(
+    member: GuildMemberAggregate,
+    opening: GuildMemberOpeningDomainEvent,
+    proposal: MemberRevisionProposal,
+    stream: MemberEvidenceAggregate,
+    factory: MemberReconciliationEventFactory,
+    change: str,
+) -> None:
+    key = opening.observation.key
+    review = _open(key, proposal)
+    assert proposal.occurred_at is not None
+    stream.observe(
+        MemberJoinTimeObservedDomainEvent(
+            aggregate_id=stream.id,
+            key=key,
+            evidence=MemberJoinEvidence(
+                observation=opening.observation,
+                joined_at=proposal.occurred_at,
+            ),
+        )
+    )
+    source = replace(observation(key, 8), source=Source.RECONCILIATION)
+
+    if change == "retraction":
+        for event in MemberEventFactory.departure(
+            member, observation(key, 7), opening.id
+        ):
+            member.observe(event)
+
+        history = member.pull_events()
+
+        for revision in MemberRevisionFactory.retraction(history, opening.id, source):
+            member.observe(revision)
+
+        history.extend(member.pull_events())
+
+    else:
+        at = proposal.occurred_at
+
+        if change == "different_time":
+            at -= timedelta(seconds=1)
+
+        correction = MemberRevisionFactory.correction(
+            [opening], opening.id, source, occurred_at=at
+        )
+        assert correction is not None
+        member.observe(correction)
+        history = member.pull_events()
+
+        if change == "revoked_time":
+            for revoked in MemberRevisionFactory.revoke_time(
+                history,
+                opening.id,
+                replace(observation(key, 9), source=Source.RECONCILIATION),
+                time_event_id=correction.id,
+            ):
+                member.observe(revoked)
+
+            history.extend(member.pull_events())
+
+    result = factory.from_evidence(
+        review,
+        history,
+        stream=stream,
+        decided_at=source.observed_at,
+        expected_review_version=review.current_version,
+        expected_evidence_version=stream.current_version,
+    )
+
+    if change in {"different_time", "revoked_time"}:
+        assert result is None
+        assert member.joined_at != proposal.occurred_at
+        return
+
+    if change == "retraction":
+        assert isinstance(result, MemberReconciliationRejectedDomainEvent)
+        assert result.reason == "fact_not_active"
+
+    else:
+        assert isinstance(result, MemberReconciliationUnchangedDomainEvent)
+
+    assert result.member_version == member.current_version
+    review.observe(result)
+    restored = MemberReconciliationAggregate.rehydrate(review.pull_events())
+    assert restored.result == result
+    assert restored.proposal == proposal
+
+
+@pytest.fixture
+def reopened(
+    member: GuildMemberAggregate,
+    opening: GuildMemberOpeningDomainEvent,
+    proposal: MemberRevisionProposal,
+) -> MemberReassessmentOpenedDomainEvent:
+    seen = opening.observation
+    reference = MemberReconciliationReference(
+        decision_id=uuid7_native(),
+        result_event_id=uuid7_native(),
+        trigger_event_id=uuid7_native(),
+    )
+    assert proposal.occurred_at is not None
+    correction = MemberRevisionFactory.correction(
+        [opening],
+        opening.id,
+        replace(
+            seen, observation_id=reference.result_event_id, source=Source.RECONCILIATION
+        ),
+        occurred_at=proposal.occurred_at,
+    )
+    assert correction is not None
+    member.observe(correction)
+
+    opened = MemberReassessmentOpenedDomainEvent(
+        aggregate_id=MemberReconciliationAggregate.new_stream_id(),
+        aggregate_version=AggregateVersion(1),
+        key=seen.key,
+        decision_id=uuid7_native(),
+        reference=reference,
+        proposal=replace(proposal, expected_version=member.current_version.bump()),
+    )
+    (revoked,) = MemberRevisionFactory.revoke_time(
+        [opening, correction],
+        opening.id,
+        replace(seen, observation_id=opened.id, source=Source.RECONCILIATION),
+        time_event_id=correction.id,
+    )
+    member.observe(revoked)
+
+    return opened
+
+
+@pytest.mark.parametrize("evidence_first", [True, False])
+def test_reevaluation_waits_for_both_streams_and_closes_once(
+    member: GuildMemberAggregate,
+    reopened: MemberReassessmentOpenedDomainEvent,
+    stream: MemberEvidenceAggregate,
+    factory: MemberReconciliationEventFactory,
+    evidence_first: bool,
+) -> None:
+    history = member.pull_events()
+    proposal = reopened.proposal
+    seen = observation(reopened.key, 7)
+    assert proposal.occurred_at is not None
+    evidence = MemberJoinTimeObservedDomainEvent(
+        aggregate_id=stream.id,
+        key=reopened.key,
+        evidence=MemberJoinEvidence(observation=seen, joined_at=proposal.occurred_at),
+    )
+
+    def evaluate(events: list[DomainEvent]) -> list[DomainEvent]:
+        return factory.reevaluate(
+            events, history, stream=stream, decided_at=seen.observed_at
+        )
+
+    if evidence_first:
+        stream.observe(evidence)
+        assert evaluate([reopened]) == []
+
+    for event in MemberEventFactory.role_changes(
+        member, seen, proposal.fact_id, roles("33")
+    ):
+        member.observe(event)
+
+    history.extend(member.pull_events())
+
+    if not evidence_first:
+        assert evaluate([reopened]) == []
+        stream.observe(evidence)
+
+    added, accepted = evaluate([reopened])
+    assert isinstance(added, MemberReconciliationEvidenceAddedDomainEvent)
+    assert added.evidence_id == seen.observation_id
+    assert isinstance(accepted, MemberReconciliationAcceptedDomainEvent)
+    assert accepted.review_version == AggregateVersion(2)
+    assert accepted.member_version == member.current_version
+    assert accepted.evidence_version == stream.current_version
+    assert accepted.supports is not None
+    (support,) = accepted.supports
+    assert support.fact_ids == {history[-1].id}
+
+    assert evaluate([reopened, added, accepted]) == []
+    assert member.joined_at is None
+    assert member.pull_events() == []
+
+    stream.observe(
+        MemberEvidenceInvalidatedDomainEvent(
+            aggregate_id=stream.id,
+            key=reopened.key,
+            observation_id=seen.observation_id,
+            reason="withdrawn",
+        )
+    )
+    assert evaluate([reopened]) == []
+
+
+def test_reevaluation_requires_matching_revocation_and_consistent_evidence(
+    member: GuildMemberAggregate,
+    reopened: MemberReassessmentOpenedDomainEvent,
+    opening: GuildMemberOpeningDomainEvent,
+    stream: MemberEvidenceAggregate,
+    factory: MemberReconciliationEventFactory,
+) -> None:
+    at = reopened.proposal.occurred_at
+    assert at is not None
+    seen = observation(reopened.key, 8)
+
+    for event in MemberEventFactory.role_changes(member, seen, opening.id, roles("33")):
+        member.observe(event)
+
+    history = member.pull_events()
+
+    for item, joined_at in (
+        (opening.observation, at),
+        (seen, at - timedelta(seconds=1)),
+    ):
+        stream.observe(
+            MemberJoinTimeObservedDomainEvent(
+                aggregate_id=stream.id,
+                key=reopened.key,
+                evidence=MemberJoinEvidence(observation=item, joined_at=joined_at),
+            )
+        )
+
+    assert (
+        factory.reevaluate(
+            [reopened], history, stream=stream, decided_at=seen.observed_at
+        )
+        == []
+    )
+
+    unrelated = replace(reopened, decision_id=uuid7_native())
+
+    with pytest.raises(ReconciliationConflictException):
+        factory.reevaluate(
+            [unrelated], history, stream=stream, decided_at=seen.observed_at
+        )
+
+    stream.observe(
+        MemberEvidenceInvalidatedDomainEvent(
+            aggregate_id=stream.id,
+            key=reopened.key,
+            observation_id=seen.observation_id,
+            reason="incorrect_time",
+        )
+    )
+    (accepted,) = factory.reevaluate(
+        [reopened], history, stream=stream, decided_at=seen.observed_at
+    )
+    assert isinstance(accepted, MemberReconciliationAcceptedDomainEvent)
+    assert accepted.review_version == reopened.aggregate_version
+
+    ordinary = _open(reopened.key, reopened.proposal)
+    assert (
+        factory.reevaluate(
+            ordinary.pull_events(), history, stream=stream, decided_at=seen.observed_at
+        )
+        == []
+    )
