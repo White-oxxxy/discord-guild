@@ -55,6 +55,12 @@ class MemberReconciliationProjection:
             if result.key != event.observation.key:
                 raise CorruptedStreamException()
 
+            if (
+                result.member_version is not None
+                and event.aggregate_version != result.member_version.bump()
+            ):
+                raise CorruptedStreamException()
+
             rows.append(
                 {
                     "guild_id": result.key.guild_id.value,

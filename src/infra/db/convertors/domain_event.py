@@ -20,6 +20,11 @@ from src.domain.event.member import (
     GuildMemberJoinedDomainEvent,
     GuildMemberOpeningDomainEvent,
 )
+from src.domain.event.member_reconciliation import (
+    MemberReconciliationAcceptedDomainEvent,
+    MemberReconciliationRejectedDomainEvent,
+    MemberReconciliationUnchangedDomainEvent,
+)
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.entity import EntityIdValue
 from src.domain.values.guild import GuildDiscordIdValue
@@ -51,6 +56,14 @@ class DomainEventModelConvertor:
             name_mapping(
                 P[GuildMemberDiscoveredDomainEvent, GuildMemberJoinedDomainEvent],
                 skip={"membership_id"},
+            ),
+            name_mapping(
+                P[
+                    MemberReconciliationAcceptedDomainEvent,
+                    MemberReconciliationRejectedDomainEvent,
+                    MemberReconciliationUnchangedDomainEvent,
+                ],
+                omit_default={"member_version"},
             ),
             name_mapping(extra_in=ExtraForbid()),
             name_mapping(DomainEvent, skip={"id", "created_at", "type", "version"}),

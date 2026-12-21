@@ -46,7 +46,10 @@ def upgrade() -> None:
           ON fact.event_id = CAST(review.payload->'proposal'->>'fact_id' AS UUID)
         JOIN domain_events AS correction
           ON correction.aggregate_id = fact.aggregate_id
-         AND correction.aggregate_version = CAST(review.payload->'proposal'->>'expected_version' AS INT8) + 1
+         AND correction.aggregate_version = COALESCE(
+             CAST(accepted.payload->>'member_version' AS INT8),
+             CAST(review.payload->'proposal'->>'expected_version' AS INT8)
+         ) + 1
         WHERE accepted.event_type = 'guild.member_reconciliation.accepted'
           AND review.event_type IN ('guild.member_reconciliation.opened', 'guild.member_reconciliation.reassessment_opened')
           AND review.payload->'proposal'->>'action' = 'correct'

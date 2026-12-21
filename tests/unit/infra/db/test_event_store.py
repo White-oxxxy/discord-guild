@@ -32,9 +32,12 @@ from src.domain.event.member_evidence import (
 from src.domain.event.member_reconciliation import (
     MemberReassessmentOpenedDomainEvent,
     MemberReassessmentTriggeredDomainEvent,
+    MemberReconciliationAcceptedDomainEvent,
     MemberReconciliationEvidenceAddedDomainEvent,
+    MemberReconciliationFinishedDomainEvent,
     MemberReconciliationOpenedDomainEvent,
     MemberReconciliationRejectedDomainEvent,
+    MemberReconciliationUnchangedDomainEvent,
 )
 from src.domain.event.profile import DiscordProfileChangedDomainEvent
 from src.domain.event.role import (
@@ -57,6 +60,44 @@ from src.infra.db.exception import (
 )
 from src.infra.db.policies.stream import StreamKeyPolicy
 from tests.factories.events import make_event
+
+
+@pytest.mark.parametrize(
+    "event_class",
+    [
+        MemberReconciliationAcceptedDomainEvent,
+        MemberReconciliationRejectedDomainEvent,
+        MemberReconciliationUnchangedDomainEvent,
+    ],
+)
+def test_decision_member_version_compatibility(
+    event_models: DomainEventModelMapper,
+    event_class: type[MemberReconciliationFinishedDomainEvent],
+) -> None:
+    event = make_event(event_class)
+    assert isinstance(event, MemberReconciliationFinishedDomainEvent)
+    legacy = event_models.to_orm(event)
+
+    assert "member_version" not in legacy.payload
+    assert event_models.from_orm(legacy) == event
+
+    current = replace(event, member_version=AggregateVersion(4))
+    model = event_models.to_orm(current)
+
+    assert model.payload["member_version"] == 4
+    assert event_models.from_orm(model) == current
+
+
+@pytest.mark.parametrize("version", [0, -1, True, 1.5, "2", {}])
+def test_invalid_decision_member_version(
+    event_models: DomainEventModelMapper,
+    version: object,
+) -> None:
+    model = event_models.to_orm(make_event(MemberReconciliationAcceptedDomainEvent))
+    model.payload["member_version"] = version
+
+    with pytest.raises(DomainEventConversionException):
+        event_models.from_orm(model)
 
 
 @pytest.mark.parametrize("event_class", HISTORY_EVENTS)

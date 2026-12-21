@@ -119,7 +119,9 @@ class DomainEventModelValidator:
             if isinstance(event, MemberReconciliationFinishedDomainEvent):
                 require_utc(event.decided_at)
 
-                if event.review_version.value == 0:
+                if event.review_version.value == 0 or (
+                    event.member_version is not None and event.member_version.value == 0
+                ):
                     raise DomainEventConversionException(event_id=event.id)
 
             if isinstance(
