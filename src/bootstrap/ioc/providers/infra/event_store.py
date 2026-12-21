@@ -2,6 +2,7 @@ from dishka import Provider, Scope, provide
 
 from src.domain.event_store.base import EventStore
 from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
+from src.infra.adapters.event_store.metrics import ReviewMetrics
 from src.infra.adapters.event_store.processor import (
     MemberReassessmentProcessor,
     MemberReevaluationProcessor,
@@ -18,6 +19,7 @@ from src.infra.projections.member_role import ActiveMemberRoleProjection
 
 
 class EventStoreProvider(Provider):
+    metrics = provide(ReviewMetrics, scope=Scope.APP)
     reassessment_processor = provide(MemberReassessmentProcessor, scope=Scope.REQUEST)
     reevaluation_processor = provide(MemberReevaluationProcessor, scope=Scope.REQUEST)
     reassessment_queue = provide(MemberReassessmentQueue, scope=Scope.REQUEST)

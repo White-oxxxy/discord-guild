@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import pytest
 from dishka import AsyncContainer
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.command.member.finish_member_reconciliation.command import (
@@ -43,13 +44,18 @@ from src.domain.event_store.base import (
 from src.domain.factories.member import MemberEventFactory
 from src.domain.values.aggregate import AggregateVersion
 from src.domain.values.entity import EntityIdValue
+from src.domain.values.guild import GuildDiscordIdValue
+from src.domain.values.member.base import MemberKey
 from src.domain.values.member.reconciliation import MemberJoinEvidence
+from src.domain.values.user import UserDiscordIdValue
 from src.infra.adapters.event_store.processor import (
     MemberReassessmentProcessor,
     MemberReevaluationProcessor,
 )
-from src.infra.db.models.member_reassessment import ReassessmentJobStatus
-from tests.factories.events import make_event
+from src.infra.db.models.member_reassessment import (
+    MemberReevaluationJobModel,
+    ReassessmentJobStatus,
+)
 from tests.factories.history import observation, roles
 
 MEMBER = StreamKey(
@@ -64,23 +70,31 @@ async def decision(queue_request: AsyncContainer) -> FinishMemberReconciliationC
 
 
 async def _open_decision(
-    queue_request: AsyncContainer, *, with_evidence: bool
+    queue_request: AsyncContainer, *, with_evidence: bool, guild_id: str = "11"
 ) -> FinishMemberReconciliationCommand:
     session = await queue_request.get(AsyncSession)
     store = await queue_request.get(EventStore)
     opening = await queue_request.get(OpenMemberReconciliationCommandHandler)
-    fact = make_event(GuildMemberJoinedDomainEvent)
-    assert isinstance(fact, GuildMemberJoinedDomainEvent)
-    at = fact.observation.observed_at - timedelta(seconds=1)
+    key = MemberKey(
+        guild_id=GuildDiscordIdValue(guild_id), user_id=UserDiscordIdValue("22")
+    )
 
     async with session.begin():
-        fact.aggregate_id = await store.get_or_create_stream(MEMBER)
-        fact.aggregate_version = AggregateVersion(1)
+        fact = GuildMemberJoinedDomainEvent(
+            aggregate_id=await store.get_or_create_stream(
+                replace(MEMBER, guild_id=guild_id)
+            ),
+            aggregate_version=AggregateVersion(1),
+            observation=observation(key, 1),
+        )
+        at = fact.observation.observed_at - timedelta(seconds=1)
         await store.save([fact], expected_version=AggregateVersion.initial())
 
         if with_evidence:
             evidence = MemberJoinTimeObservedDomainEvent(
-                aggregate_id=await store.get_or_create_stream(EVIDENCE),
+                aggregate_id=await store.get_or_create_stream(
+                    replace(EVIDENCE, guild_id=guild_id)
+                ),
                 aggregate_version=AggregateVersion(1),
                 key=fact.observation.key,
                 evidence=MemberJoinEvidence(observation=fact.observation, joined_at=at),
@@ -90,7 +104,7 @@ async def _open_decision(
             at = fact.observation.observed_at + timedelta(seconds=1)
 
         command = OpenMemberReconciliationCommand(
-            guild_id="11",
+            guild_id=guild_id,
             user_id="22",
             fact_id=fact.id,
             expected_member_version=1,
@@ -101,7 +115,7 @@ async def _open_decision(
         await opening.handle(command)
 
     return FinishMemberReconciliationCommand(
-        guild_id="11",
+        guild_id=guild_id,
         user_id="22",
         decision_id=command.decision_id,
         expected_review_version=1,
@@ -115,6 +129,20 @@ async def reassessment(
     queue_request: AsyncContainer,
     decision: FinishMemberReconciliationCommand,
 ) -> ReassessMemberReconciliationCommand:
+    return await _invalidate_evidence(queue_request, decision)
+
+
+async def prepare_reassessment(
+    request: AsyncContainer, guild_id: str
+) -> ReassessMemberReconciliationCommand:
+    opened = await _open_decision(request, with_evidence=True, guild_id=guild_id)
+    return await _invalidate_evidence(request, opened)
+
+
+async def _invalidate_evidence(
+    queue_request: AsyncContainer,
+    decision: FinishMemberReconciliationCommand,
+) -> ReassessMemberReconciliationCommand:
     session = await queue_request.get(AsyncSession)
     store = await queue_request.get(EventStore)
     finish = await queue_request.get(FinishMemberReconciliationCommandHandler)
@@ -123,10 +151,13 @@ async def reassessment(
         await finish.handle(decision)
 
     async with session.begin():
-        evidence = await store.find_stream(EVIDENCE)
+        evidence = await store.find_stream(
+            replace(EVIDENCE, guild_id=decision.guild_id)
+        )
         review = await store.find_stream(
             replace(
                 MEMBER,
+                guild_id=decision.guild_id,
                 aggregate_type=AggregateType.MEMBER_RECONCILIATION,
                 entity_id=str(decision.decision_id),
             )
@@ -222,6 +253,27 @@ async def late_confirmation(
             observation=third, joined_at=correction.occurred_at
         ),
     )
+
+
+@pytest.fixture
+async def ready_confirmation(
+    late_confirmation: MemberJoinTimeObservedDomainEvent,
+    queue_request: AsyncContainer,
+) -> MemberJoinTimeObservedDomainEvent:
+    loss = await queue_request.get(MemberReassessmentProcessor)
+    store = await queue_request.get(EventStore)
+    session = await queue_request.get(AsyncSession)
+
+    for _ in range(2):
+        assert await process_ready_job(loss) is ReassessmentJobStatus.COMPLETED
+
+    async with session.begin():
+        await store.save([late_confirmation], expected_version=AggregateVersion(4))
+        jobs = list(await session.scalars(select(MemberReevaluationJobModel)))
+        assert len(jobs) == 2
+        assert jobs[0].opening_event_id == jobs[1].opening_event_id
+
+    return late_confirmation
 
 
 async def run_paused_worker(

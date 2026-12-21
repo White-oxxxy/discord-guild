@@ -16,6 +16,7 @@ from src.application.command.member.review.exception import (
 )
 from src.domain.event_store.base import EventStore
 from src.domain.event_store.exception import OptimisticLockException
+from src.infra.adapters.event_store.metrics import ReviewMetrics
 from src.infra.adapters.event_store.processor import MemberReassessmentProcessor
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.db.models.member_reassessment import (
@@ -54,6 +55,10 @@ async def test_job_retries_whole_transaction(
     with patch.object(type(handler), "handle", side_effect=interrupt):
         assert await process_ready_job(processor) is ReassessmentJobStatus.COMPLETED
 
+    metrics = await queue_request.get(ReviewMetrics)
+    queue = metrics.queues["reassessment"]
+    assert queue.optimistic_retries == int(conflict == "optimistic")
+    assert queue.processing_failures == 0
     assert calls == 2
     assert await processor.process_next() is None
 

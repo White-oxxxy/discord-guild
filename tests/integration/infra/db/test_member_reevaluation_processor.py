@@ -45,27 +45,6 @@ from tests.fixtures.member_reassessment import (
 from tests.ioc.database import engine_provider
 
 
-@pytest.fixture
-async def ready_confirmation(
-    late_confirmation: MemberJoinTimeObservedDomainEvent,
-    queue_request: AsyncContainer,
-) -> MemberJoinTimeObservedDomainEvent:
-    loss = await queue_request.get(MemberReassessmentProcessor)
-    store = await queue_request.get(EventStore)
-    session = await queue_request.get(AsyncSession)
-
-    for _ in range(2):
-        assert await process_ready_job(loss) is ReassessmentJobStatus.COMPLETED
-
-    async with session.begin():
-        await store.save([late_confirmation], expected_version=AggregateVersion(4))
-        jobs = list(await session.scalars(select(MemberReevaluationJobModel)))
-        assert len(jobs) == 2
-        assert jobs[0].opening_event_id == jobs[1].opening_event_id
-
-    return late_confirmation
-
-
 @pytest.mark.parametrize("withdraw", [False, True])
 async def test_two_workers_recheck_latest_support(
     ready_confirmation: MemberJoinTimeObservedDomainEvent,

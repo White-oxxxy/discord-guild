@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from typing import ClassVar, override
 from uuid import UUID
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 
@@ -35,6 +35,8 @@ from src.domain.event_store.exception import (
     OptimisticLockException,
 )
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
+from src.infra.adapters.event_store.metrics import ReviewMetrics, ReviewQueue
+from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.models.event_store import DomainEventModel
 from src.infra.db.models.member_reassessment import (
@@ -56,7 +58,16 @@ MAX_CONFLICT_ATTEMPTS = 3
     slots=True,
     kw_only=True,
 )
+class _ReviewAttempt:
+    selected: SelectedJob | None = None
+
+
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
 class MemberReviewProcessor(ABC):
+    queue: ClassVar[ReviewQueue]
     _model: ClassVar[type[ReviewJob]]
     _source: ClassVar[InstrumentedAttribute[UUID]]
 
@@ -64,20 +75,21 @@ class MemberReviewProcessor(ABC):
     _transactional_manager: TransactionalManager
     _events: DomainEventModelMapper
     _retry: TransactionRetry
+    _metrics: ReviewMetrics
 
     async def process_next(self) -> ReassessmentJobStatus | None:
-        selected: SelectedJob | None = None
+        metrics = self._metrics.queues[self.queue]
+        review = _ReviewAttempt()
 
         async def execute() -> ReassessmentJobStatus | None:
-            nonlocal selected
             async with self._transactional_manager.transaction():
-                claimed = await self._claim(selected)
+                claimed = await self._claim(review.selected)
 
                 if claimed is None:
                     return None
 
                 job, source = claimed
-                selected = (source, job.trigger_event_id, job.attempts)
+                review.selected = (source, job.trigger_event_id, job.attempts)
                 event = await self._load_event(source)
 
                 try:
@@ -100,68 +112,122 @@ class MemberReviewProcessor(ABC):
                     return await self._retry.run(execute)
 
                 except OptimisticLockException:
+                    metrics.optimistic_retries += 1
                     logger.warning(
                         "Retrying member review",
-                        extra={"processor": type(self).__name__, "attempt": attempt},
+                        extra={
+                            "log_type": LogType.DEV,
+                            "operation": self.queue,
+                            "attempt": attempt,
+                        },
                     )
 
             return await self._retry.run(execute)
 
         except Exception as error:
-            if selected is None:
+            metrics.processing_failures += 1
+
+            if review.selected is None:
+                logger.exception(
+                    "Member review poll failed",
+                    extra={"log_type": LogType.DEV, "operation": self.queue},
+                )
                 raise
 
-            identity, trigger, attempts = selected
-            logger.exception(
-                "Member review failed",
-                extra={
-                    "processor": type(self).__name__,
-                    "source_event_id": identity,
-                    "trigger_event_id": trigger,
-                    "attempt": attempts + 1,
-                },
-            )
+            identity, trigger, attempts = review.selected
             code = type(error).__name__
-            return await self._retry.run(
-                lambda: self._record_failure(identity, trigger, attempts, code)
-            )
+            context = {
+                "log_type": LogType.DEV,
+                "operation": self.queue,
+                "source_event_id": identity,
+                "trigger_event_id": trigger,
+                "attempt": attempts + 1,
+                "error_type": code,
+            }
+
+            try:
+                status = await self._retry.run(
+                    lambda: self._resolve_attempt(identity, trigger, attempts, code)
+                )
+
+            except Exception:
+                metrics.resolution_failures += 1
+                logger.exception(
+                    "Member review resolution failed",
+                    extra={**context, "processing_error_type": code},
+                )
+                raise
+
+            if status is None:
+                logger.warning("Member review attempt changed", extra=context)
+
+            elif status in (
+                ReassessmentJobStatus.COMPLETED,
+                ReassessmentJobStatus.MANUAL,
+            ):
+                logger.warning(
+                    "Member review outcome recovered after error",
+                    extra={**context, "outcome": status.value},
+                )
+
+            else:
+                logger.exception(
+                    "Member review failed",
+                    extra={**context, "outcome": status.value},
+                )
+
+            return status
 
     async def _claim(
         self, selected: SelectedJob | None
     ) -> tuple[ReviewJob, UUID] | None:
         job = self._model
         source = type(self)._source
-        statement = (
-            select(job, source)
-            .where(
-                job.status == ReassessmentJobStatus.PENDING,
-                job.next_attempt_at <= func.now(),
-            )
-            .order_by(job.next_attempt_at, source, job.trigger_event_id)
-            .limit(1)
-            .execution_options(populate_existing=True)
+        ready = (
+            job.status == ReassessmentJobStatus.PENDING,
+            job.next_attempt_at <= func.now(),
         )
+        statement = select(job).where(*ready).execution_options(populate_existing=True)
 
         if selected is not None:
             identity, trigger, attempts = selected
-            statement = statement.where(
-                source == identity,
-                job.trigger_event_id == trigger,
-                job.attempts == attempts,
+            claimed = await self._session.scalar(
+                statement.where(
+                    source == identity,
+                    job.trigger_event_id == trigger,
+                    job.attempts == attempts,
+                ).with_for_update()
             )
 
-        rows = await self._session.execute(
-            statement.with_for_update(skip_locked=selected is None)
+            return (claimed, identity) if claimed is not None else None
+
+        order = (job.next_attempt_at, source, job.trigger_event_id)
+        candidates = (
+            select(*order)
+            .where(*ready)
+            .order_by(*order)
+            .limit(1)
+            .with_for_update(skip_locked=True)
         )
+        query = candidates
 
-        row = rows.one_or_none()
+        while (candidate := (await self._session.execute(query)).first()) is not None:
+            next_attempt_at, identity, trigger = candidate
+            claimed = await self._session.scalar(
+                statement.where(
+                    source == identity,
+                    job.trigger_event_id == trigger,
+                ).with_for_update(skip_locked=True)
+            )
 
-        if row is None:
-            return None
+            if claimed is not None:
+                return claimed, identity
 
-        claimed, identity = row
+            query = candidates.where(
+                tuple_(*order) > tuple_(next_attempt_at, identity, trigger)
+            )
 
-        return claimed, identity
+        return None
 
     async def _load_event(self, identity: UUID) -> DomainEvent:
         row = await self._session.scalar(
@@ -176,7 +242,7 @@ class MemberReviewProcessor(ABC):
     @abstractmethod
     async def _handle(self, event: DomainEvent, trigger: UUID) -> None: ...
 
-    async def _record_failure(
+    async def _resolve_attempt(
         self, identity: UUID, trigger: UUID, attempts: int, code: str
     ) -> ReassessmentJobStatus | None:
         job = self._model
@@ -206,7 +272,21 @@ class MemberReviewProcessor(ABC):
         )
 
         async with self._transactional_manager.transaction():
-            return await self._session.scalar(statement)
+            recorded = await self._session.scalar(statement)
+
+            if recorded is not None:
+                return recorded
+
+            return await self._session.scalar(
+                select(job.status).where(
+                    source == identity,
+                    job.trigger_event_id == trigger,
+                    job.attempts == attempts + 1,
+                    job.status.in_(
+                        (ReassessmentJobStatus.COMPLETED, ReassessmentJobStatus.MANUAL)
+                    ),
+                )
+            )
 
 
 @dataclass(
@@ -214,6 +294,7 @@ class MemberReviewProcessor(ABC):
     kw_only=True,
 )
 class MemberReassessmentProcessor(MemberReviewProcessor):
+    queue = "reassessment"
     _model = MemberReassessmentJobModel
     _source = MemberReassessmentJobModel.result_event_id
 
@@ -240,6 +321,7 @@ class MemberReassessmentProcessor(MemberReviewProcessor):
     kw_only=True,
 )
 class MemberReevaluationProcessor(MemberReviewProcessor):
+    queue = "reevaluation"
     _model = MemberReevaluationJobModel
     _source = MemberReevaluationJobModel.opening_event_id
 
