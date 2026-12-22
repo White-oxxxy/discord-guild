@@ -470,6 +470,10 @@ async def test_split_inbox_preserves_deliveries(
         message = (await session.scalars(select(InboxMessageModel))).one()
         assert message.payload == first.payload
         deliveries = (await session.scalars(select(InboxDeliveryModel))).all()
+        assert all(row.failure_count == 0 for row in deliveries)
+        assert all(
+            row.next_attempt_at is row.last_error_code is None for row in deliveries
+        )
         assert {
             row.id: (row.status, row.retry_key, row.queue_key) for row in deliveries
         } == {

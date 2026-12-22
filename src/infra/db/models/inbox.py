@@ -19,7 +19,7 @@ from sqlalchemy.sql.sqltypes import (
 
 from src.domain.uuid7 import uuid7_native
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.db.models.base import BaseModel, TimedBaseModel
+from src.infra.db.models.base import BaseModel, Int64, TimedBaseModel, Timestamp
 
 
 class InboxMessageModel(BaseModel):
@@ -79,8 +79,23 @@ class InboxDeliveryModel(TimedBaseModel):
     )
 
     retry_key: Mapped[str | None] = mapped_column()
+    failure_count: Mapped[Int64] = mapped_column(server_default="0")
+    next_attempt_at: Mapped[Timestamp | None] = mapped_column()
+    last_error_code: Mapped[str | None]
 
     __table_args__ = (
+        Index(
+            "ix_inbox_deferred",
+            subscription,
+            next_attempt_at,
+            source_context,
+            aggregate_type,
+            queue_key,
+            event_created_at,
+            id,
+            postgresql_where=next_attempt_at.is_not(None)
+            & (status == MessageStatus.PENDING),
+        ),
         Index(
             "ix_inbox_retry_key",
             subscription,
@@ -89,6 +104,18 @@ class InboxDeliveryModel(TimedBaseModel):
         ),
         UniqueConstraint(
             "subscription", "event_id", name="uq_inbox_subscription_event"
+        ),
+        Index(
+            "ix_inbox_partition_head",
+            subscription,
+            source_context,
+            aggregate_type,
+            queue_key,
+            event_created_at,
+            id,
+            postgresql_where=status.in_(
+                (MessageStatus.PENDING, MessageStatus.PROCESSING)
+            ),
         ),
         Index(
             "ix_inbox_partition_queue",
