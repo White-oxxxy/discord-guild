@@ -4,7 +4,7 @@ from collections.abc import (
     Awaitable,
     Callable,
 )
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 
 from src.application.ports.transactional_manager import TransactionalManager
@@ -18,7 +18,11 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageRejectedException,
     InvalidInboxCandidateBatchException,
 )
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxSubscription,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     InboxCandidateReader,
 )
@@ -51,9 +55,15 @@ class InboxProcessor:
         async with self.selector.gate:
             return await self._retry.run(self._process_next)
 
-    async def process_with_recovery(self, *, delay_ms: int) -> MessageStatus | None:
+    async def process_with_recovery(
+        self, *, delay_ms: int
+    ) -> MessageStatus | DeferralOutcome | None:
+        metrics = self.selector.metrics
+        timer = metrics.processing.time() if metrics is not None else nullcontext()
+
         try:
-            return await self.process_next()
+            with timer:
+                return await self.process_next()
 
         except Exception as error:
             failure = DatabaseFailureClassifier.classify(error)
@@ -72,41 +82,61 @@ class InboxProcessor:
             )
             code = failure.value if timeout else type(error).__name__
 
-            if not await self._defer(delay_ms=delay, code=code, timeout=timeout):
-                raise
+            outcome = await self._defer(delay_ms=delay, code=code, timeout=timeout)
+
+            if outcome is DeferralOutcome.STALE:
+                async with self.selector.gate:
+                    self.selector.reset()
 
             logger.exception(
-                "Inbox processing failed, delivery scheduled for retry",
+                "Inbox processing failed, deferral outcome: %s",
+                outcome,
                 extra={
                     "log_type": LogType.DEV,
                     "subscription": self.subscription.value,
                 },
             )
 
-            return MessageStatus.PENDING
+            return outcome
 
-    async def _defer(self, *, delay_ms: int, code: str, timeout: bool) -> bool:
-        async def save() -> bool:
+    async def _defer(
+        self, *, delay_ms: int, code: str, timeout: bool
+    ) -> DeferralOutcome:
+        async def save() -> DeferralOutcome:
             async with self._transactional_manager.transaction():
                 return await self._inbox.defer_selected(
                     delay_ms=delay_ms, error_code=code, count_failure=not timeout
                 )
 
-        metrics = self.selector.metrics if timeout else None
+        metrics = self.selector.metrics
+        reason = "query_timeout" if timeout else "processing_error"
+
+        timer = metrics.deferral.time() if metrics is not None else nullcontext()
 
         try:
-            saved = await self._retry.run(save)
+            with timer:
+                outcome = await self._retry.run(save)
         except Exception:
             if metrics is not None:
-                metrics.timeout_unsaved.inc()
+                metrics.deferrals[reason, "error"].inc()
+
+                if timeout:
+                    metrics.timeout_unsaved.inc()
 
             raise
 
         if metrics is not None:
-            counter = metrics.timeout_saved if saved else metrics.timeout_unsaved
-            counter.inc()
+            metrics.deferrals[reason, outcome].inc()
 
-        return saved
+            if timeout:
+                counter = (
+                    metrics.timeout_saved
+                    if outcome is DeferralOutcome.SAVED
+                    else metrics.timeout_unsaved
+                )
+                counter.inc()
+
+        return outcome
 
     @asynccontextmanager
     async def _transaction(
@@ -126,7 +156,9 @@ class InboxProcessor:
             )
             selector = self.selector
 
-            if failure == DatabaseFailure.QUERY_TIMEOUT:
+            if failure == DatabaseFailure.QUERY_TIMEOUT or (
+                failure == DatabaseFailure.UNKNOWN and self._inbox.has_selection
+            ):
                 if position is not None:
                     selector.finish(position, processed=False)
                 elif direct:

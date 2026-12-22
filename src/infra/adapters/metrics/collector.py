@@ -1,6 +1,7 @@
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from typing import override
 
 from prometheus_client.core import CounterMetricFamily, GaugeMetricFamily, Metric
 
@@ -23,8 +24,7 @@ SKIP_REASONS = ("invalid", "expired", "circuit_open")
     slots=True,
     kw_only=True,
 )
-class ReviewSnapshot:
-    queues: dict[ReviewQueue, QueueMetrics]
+class CircuitSnapshot:
     state: CircuitState
     openings: int
     probes: int
@@ -34,14 +34,93 @@ class ReviewSnapshot:
     frozen=True,
     slots=True,
     kw_only=True,
+)
+class ReviewSnapshot(CircuitSnapshot):
+    queues: dict[ReviewQueue, QueueMetrics]
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
     eq=False,
 )
-class ReviewMetricsCollector:
-    _metrics: ReviewMetrics
+class CircuitMetricsCollector:
     _breaker: CircuitBreaker
     _loop: asyncio.AbstractEventLoop
     _timeout: float
 
+    def _snapshot(self) -> CircuitSnapshot:
+        return CircuitSnapshot(
+            state=self._breaker.state,
+            openings=self._breaker.openings,
+            probes=self._breaker.probes,
+        )
+
+    def _read[T](self, snapshot: Callable[[], T]) -> T:
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+
+        if loop is self._loop:
+            return snapshot()
+
+        async def capture() -> T:
+            return snapshot()
+
+        request = capture()
+
+        try:
+            pending = asyncio.run_coroutine_threadsafe(request, self._loop)
+        except RuntimeError as error:
+            request.close()
+            raise MetricsSnapshotUnavailableException from error
+
+        try:
+            return pending.result(timeout=self._timeout)
+        except (RuntimeError, TimeoutError) as error:
+            pending.cancel()
+            raise MetricsSnapshotUnavailableException from error
+
+    def collect(self) -> Iterator[Metric]:
+        yield from self._circuit_breaker(self._read(self._snapshot))
+
+    @staticmethod
+    def _circuit_breaker(snapshot: CircuitSnapshot) -> Iterator[Metric]:
+        prefix = "discord_guild_circuit_breaker_"
+        state = GaugeMetricFamily(
+            prefix + "state", "Current circuit state", labels=["dependency", "state"]
+        )
+
+        for value in CircuitState:
+            state.add_metric(["cockroachdb", value.value], int(value is snapshot.state))
+
+        yield state
+
+        openings = CounterMetricFamily(
+            prefix + "openings", "Scheduled circuit pauses", labels=["dependency"]
+        )
+        openings.add_metric(["cockroachdb"], snapshot.openings)
+        yield openings
+
+        probes = CounterMetricFamily(
+            prefix + "probes", "Admitted recovery probes", labels=["dependency"]
+        )
+        probes.add_metric(["cockroachdb"], snapshot.probes)
+        yield probes
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+    eq=False,
+)
+class ReviewMetricsCollector(CircuitMetricsCollector):
+    _metrics: ReviewMetrics
+
+    @override
     def _snapshot(self) -> ReviewSnapshot:
         queues: dict[ReviewQueue, QueueMetrics] = {}
 
@@ -60,34 +139,9 @@ class ReviewMetricsCollector:
             probes=self._breaker.probes,
         )
 
-    def _read(self) -> ReviewSnapshot:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            loop = None
-
-        if loop is self._loop:
-            return self._snapshot()
-
-        async def capture() -> ReviewSnapshot:
-            return self._snapshot()
-
-        request = capture()
-
-        try:
-            pending = asyncio.run_coroutine_threadsafe(request, self._loop)
-        except RuntimeError as error:
-            request.close()
-            raise MetricsSnapshotUnavailableException from error
-
-        try:
-            return pending.result(timeout=self._timeout)
-        except (RuntimeError, TimeoutError) as error:
-            pending.cancel()
-            raise MetricsSnapshotUnavailableException from error
-
+    @override
     def collect(self) -> Iterator[Metric]:
-        snapshot = self._read()
+        snapshot = self._read(self._snapshot)
         yield from self._review(snapshot)
         yield from self._circuit_breaker(snapshot)
 
@@ -162,27 +216,3 @@ class ReviewMetricsCollector:
             resolution,
             retries,
         )
-
-    @staticmethod
-    def _circuit_breaker(snapshot: ReviewSnapshot) -> Iterator[Metric]:
-        prefix = "discord_guild_circuit_breaker_"
-        state = GaugeMetricFamily(
-            prefix + "state", "Current circuit state", labels=["dependency", "state"]
-        )
-
-        for value in CircuitState:
-            state.add_metric(["cockroachdb", value.value], int(value is snapshot.state))
-
-        yield state
-
-        openings = CounterMetricFamily(
-            prefix + "openings", "Scheduled circuit pauses", labels=["dependency"]
-        )
-        openings.add_metric(["cockroachdb"], snapshot.openings)
-        yield openings
-
-        probes = CounterMetricFamily(
-            prefix + "probes", "Admitted recovery probes", labels=["dependency"]
-        )
-        probes.add_metric(["cockroachdb"], snapshot.probes)
-        yield probes

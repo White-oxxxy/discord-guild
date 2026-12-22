@@ -11,6 +11,10 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
     kw_only=True,
 )
 class InboxMetrics:
+    polls: dict[str, Counter]
+    processing: Histogram
+    deferral: Histogram
+    deferrals: dict[tuple[str, str], Counter]
     timeout_saved: Counter
     timeout_unsaved: Counter
     skipped: Counter
@@ -26,6 +30,43 @@ def create_inbox_metrics(
     registry: CollectorRegistry,
 ) -> dict[InboxSubscription, InboxMetrics]:
     labels = ("subscription",)
+    polls = Counter(
+        "discord_guild_inbox_polls",
+        "Final outcome of a listener poll",
+        ("subscription", "outcome"),
+        registry=registry,
+    )
+    outcomes = (
+        "processed",
+        "failed",
+        "empty",
+        "deferred",
+        "skipped",
+        "stale",
+        "error",
+        "circuit_skipped",
+    )
+    buckets = (*Histogram.DEFAULT_BUCKETS[:-1], 15, 30, 60)
+    processing = Histogram(
+        "discord_guild_inbox_processing_seconds",
+        "Inbox poll duration including transaction retries, excluding deferral",
+        labels,
+        buckets=buckets,
+        registry=registry,
+    )
+    deferral = Histogram(
+        "discord_guild_inbox_deferral_seconds",
+        "Deferral duration including transaction retries",
+        labels,
+        buckets=buckets,
+        registry=registry,
+    )
+    deferrals = Counter(
+        "discord_guild_inbox_deferrals",
+        "Final outcome of a delivery deferral after transaction retries",
+        ("subscription", "reason", "outcome"),
+        registry=registry,
+    )
     timeout_saved = Counter(
         "discord_guild_inbox_timeout_deferrals_saved",
         "Query timeout deferrals confirmed after commit",
@@ -34,7 +75,7 @@ def create_inbox_metrics(
     )
     timeout_unsaved = Counter(
         "discord_guild_inbox_timeout_deferrals_unsaved",
-        "Query timeout deferrals not confirmed after a conflict or error",
+        "Query timeout deferrals not confirmed after a skip, conflict or error",
         labels,
         registry=registry,
     )
@@ -83,6 +124,17 @@ def create_inbox_metrics(
 
     return {
         subscription: InboxMetrics(
+            polls={
+                outcome: polls.labels(subscription.value, outcome)
+                for outcome in outcomes
+            },
+            processing=processing.labels(subscription.value),
+            deferral=deferral.labels(subscription.value),
+            deferrals={
+                (reason, outcome): deferrals.labels(subscription.value, reason, outcome)
+                for reason in ("query_timeout", "processing_error")
+                for outcome in ("saved", "skipped", "stale", "error")
+            },
             timeout_saved=timeout_saved.labels(subscription.value),
             timeout_unsaved=timeout_unsaved.labels(subscription.value),
             skipped=skipped.labels(subscription.value),

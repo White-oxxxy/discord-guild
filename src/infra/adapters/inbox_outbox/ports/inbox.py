@@ -3,7 +3,7 @@ from dataclasses import dataclass, field
 from uuid import UUID
 
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
-from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome, InboxSubscription
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -48,7 +48,7 @@ class Inbox(ABC):
     @abstractmethod
     async def defer_selected(
         self, *, delay_ms: int, error_code: str, count_failure: bool = True
-    ) -> bool: ...
+    ) -> DeferralOutcome: ...
 
     @abstractmethod
     async def mark_as_processed(

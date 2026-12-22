@@ -18,6 +18,12 @@ class InboxSubscription(StrEnum):
     EVIDENCE = "evidence"
 
 
+class DeferralOutcome(StrEnum):
+    SAVED = "saved"
+    SKIPPED = "skipped"
+    STALE = "stale"
+
+
 class MessageStatus(StrEnum):
     PENDING = "PENDING"
     PROCESSING = "PROCESSING"

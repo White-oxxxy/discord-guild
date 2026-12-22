@@ -1,16 +1,18 @@
 import asyncio
 from collections.abc import Awaitable
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from prometheus_client import CollectorRegistry
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from src.bootstrap.commands import InboxRunner
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.circuit_breaker.state import CircuitState
-from src.infra.adapters.inbox_outbox.message import MessageStatus
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -124,8 +126,21 @@ async def test_delivery_error_retries_in_fresh_scope(
     assert seen[0] is not seen[1]
 
 
-async def test_shared_inbox_breaker_distinguishes_empty_poll_and_skip(
+@pytest.mark.parametrize(
+    ("outcome", "label"),
+    [
+        (None, "empty"),
+        (MessageStatus.PROCESSED, "processed"),
+        (MessageStatus.FAILED, "failed"),
+        (DeferralOutcome.SAVED, "deferred"),
+        (DeferralOutcome.SKIPPED, "skipped"),
+        (DeferralOutcome.STALE, "stale"),
+    ],
+)
+async def test_shared_inbox_breaker_closes_after_successful_probe(
     monkeypatch: pytest.MonkeyPatch,
+    outcome: MessageStatus | DeferralOutcome | None,
+    label: str,
 ) -> None:
     monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
     registry = CollectorRegistry()
@@ -142,7 +157,7 @@ async def test_shared_inbox_breaker_distinguishes_empty_poll_and_skip(
                 InboxProcessor, "process_next", side_effect=ConnectionRefusedError()
             ),
             patch.object(
-                EvidenceInboxProcessor, "process_next", return_value=None
+                EvidenceInboxProcessor, "process_with_recovery", return_value=outcome
             ) as poll,
         ):
             for _ in range(breaker.settings.failure_threshold):
@@ -168,9 +183,16 @@ async def test_shared_inbox_breaker_distinguishes_empty_poll_and_skip(
                 poll.assert_not_awaited()
 
                 clock.return_value = result.retry_after_seconds
-                assert await evidence.process_next(delay_ms=100) is None
+                assert await evidence.process_next(delay_ms=100) is outcome
+                assert breaker.probes == 1
                 poll.assert_awaited_once()
                 assert breaker.state == CircuitState.CLOSED
+
+    for name in metrics[processor.subscription].polls:
+        assert registry.get_sample_value(
+            "discord_guild_inbox_polls_total",
+            {"subscription": "evidence", "outcome": name},
+        ) == int(name in ("circuit_skipped", label))
 
     metric = "discord_guild_inbox_circuit_skipped_total"
     assert registry.get_sample_value(metric, {"subscription": "evidence"}) == 1
@@ -239,3 +261,86 @@ failure_threshold = """
     config_path.write_text(config + "0")
     with pytest.raises(ConfigError, match="circuit_breaker.failure_threshold"):
         load_config(InboxSettings, "inbox", config_path)
+
+
+async def test_runner_continues_after_each_deferral_in_a_fresh_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
+    stop = asyncio.Event()
+    seen: list[InboxProcessor] = []
+    results = iter(DeferralOutcome)
+
+    async def poll(
+        processor: InboxProcessor, *, delay_ms: int
+    ) -> DeferralOutcome | None:
+        seen.append(processor)
+        result = next(results, None)
+
+        if result is None:
+            stop.set()
+
+        return result
+
+    settings = InboxSettings(
+        idle_interval_ms=30000, error_interval_ms=30000, shutdown_timeout_seconds=1
+    )
+
+    with patch.object(
+        InboxProcessor, "process_with_recovery", autospec=True, side_effect=poll
+    ):
+        async with asyncio.timeout(3), create_container(process="commands") as app:
+            runner = InboxRunner(app=app, settings=settings)
+            await runner._listen(ResilientInboxProcessor[InboxProcessor], stop)
+
+    assert len({id(processor) for processor in seen}) == len(DeferralOutcome) + 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        PoolTimeoutError(),
+        TimeoutError(),
+        DBAPIError(None, None, Mock(sqlstate="40001")),
+        DBAPIError(None, None, Mock(sqlstate="40003")),
+    ],
+)
+async def test_neutral_error_releases_probe_without_counting_an_outage(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
+
+    async with create_container(process="commands") as app, app() as request:
+        handler = await request.get(ResilientInboxProcessor[InboxProcessor])
+        breaker = handler._breaker
+
+        with (
+            patch(
+                "src.infra.adapters.circuit_breaker.breaker.monotonic", return_value=0
+            ) as clock,
+            patch.object(handler._processor, "process_next", side_effect=error) as poll,
+        ):
+            for _ in range(breaker.settings.failure_threshold):
+                with pytest.raises(type(error)):
+                    await handler.process_next(delay_ms=2000)
+
+            assert breaker.state is CircuitState.CLOSED
+
+            poll.side_effect = ConnectionRefusedError()
+            for _ in range(breaker.settings.failure_threshold):
+                with pytest.raises(ConnectionRefusedError):
+                    await handler.process_next(delay_ms=2000)
+
+            assert breaker.state is CircuitState.OPEN
+            clock.return_value = breaker.settings.max_delay_seconds
+            poll.side_effect = error
+
+            with pytest.raises(type(error)):
+                await handler.process_next(delay_ms=2000)
+
+            assert breaker.state is CircuitState.OPEN
+            assert breaker.probes == 1
+            assert breaker.openings == 1
+            assert await handler.process_next(delay_ms=2000) == CircuitBreakerSkipped(
+                retry_after_seconds=breaker.settings.initial_delay_seconds
+            )

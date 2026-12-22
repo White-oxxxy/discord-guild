@@ -17,7 +17,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 
 from src.bootstrap.ioc.container import create_container
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxSubscription,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
@@ -367,7 +371,7 @@ async def test_selective_lease_only_covers_repeat_timeout(
 
         async def competing_poll(
             *, delay_ms: int, error_code: str, count_failure: bool
-        ) -> bool:
+        ) -> DeferralOutcome:
             async with (
                 create_container(engine_provider(migration_engine)) as app,
                 app() as request,
@@ -386,7 +390,7 @@ async def test_selective_lease_only_covers_repeat_timeout(
         with patch.object(worker._inbox, "defer_selected", competing_poll):
             assert (
                 await worker.process_with_recovery(delay_ms=2000)
-                == MessageStatus.PENDING
+                is DeferralOutcome.SAVED
             )
 
         async with session.begin():

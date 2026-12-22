@@ -15,13 +15,24 @@ from src.bootstrap.config import Config
 from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxSubscription,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     CANDIDATE_BATCH_SIZE,
     InboxCandidateReader,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    EvidenceInboxProcessor,
+    InboxProcessor,
+)
+from src.infra.adapters.inbox_outbox.processors.resilient import (
+    InboxCircuitBreaker,
+    ResilientInboxProcessor,
+)
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -36,6 +47,7 @@ from tests.fixtures.metrics import read_metrics
 from tests.ioc.database import engine_provider, inbox_settings
 
 COMMAND = InboxSubscription.COMMAND
+DEFERRALS = "discord_guild_inbox_deferrals_total"
 
 
 @pytest.mark.parametrize("decode", [False, True])
@@ -69,17 +81,32 @@ async def test_failed_head_blocks_only_its_partition(
         subscription=COMMAND,
     )
 
+    registry = CollectorRegistry()
+    processor.selector.buffer.metrics = create_inbox_metrics(registry)[COMMAND]
+
     if decode:
         with patch.object(InboxEventMapper, "to_event", side_effect=ValueError):
             assert (
                 await processor.process_with_recovery(delay_ms=60000)
-                == MessageStatus.PENDING
+                is DeferralOutcome.SAVED
             )
     else:
         assert (
             await processor.process_with_recovery(delay_ms=60000)
-            == MessageStatus.PENDING
+            is DeferralOutcome.SAVED
         )
+
+    assert (
+        registry.get_sample_value(
+            DEFERRALS,
+            {
+                "subscription": "command",
+                "reason": "processing_error",
+                "outcome": "saved",
+            },
+        )
+        == 1
+    )
 
     row = InboxDeliveryModel
     head = select(row).where(
@@ -134,7 +161,10 @@ async def test_failed_head_blocks_only_its_partition(
         assert saved is not None
         assert saved.status is MessageStatus.PROCESSED
         assert saved.next_attempt_at is saved.last_error_code is None
-        assert not await inbox.defer_selected(delay_ms=60000, error_code="stale")
+        assert (
+            await inbox.defer_selected(delay_ms=60000, error_code="stale")
+            is DeferralOutcome.STALE
+        )
 
 
 @pytest.mark.parametrize("error", [ConnectionError(), PoolTimeoutError()])
@@ -206,13 +236,22 @@ async def test_stale_failure_cannot_overwrite_another_worker(
 
         if not processed:
             async with db.begin():
-                assert await other.defer_selected(delay_ms=60000, error_code="current")
+                assert (
+                    await other.defer_selected(delay_ms=60000, error_code="current")
+                    is DeferralOutcome.SAVED
+                )
 
     async with session.begin():
-        assert not await inbox.defer_selected(
-            delay_ms=1000, error_code="query_timeout", count_failure=False
+        assert (
+            await inbox.defer_selected(
+                delay_ms=1000, error_code="query_timeout", count_failure=False
+            )
+            is DeferralOutcome.STALE
         )
-        assert not await inbox.defer_selected(delay_ms=1000, error_code="stale")
+        assert (
+            await inbox.defer_selected(delay_ms=1000, error_code="stale")
+            is DeferralOutcome.STALE
+        )
         row = (await session.scalars(select(InboxDeliveryModel))).one()
 
         if processed:
@@ -549,14 +588,45 @@ async def test_selector_metrics_cover_expiration_retry_and_shutdown(
             selector=selectors.command,
             _handle=handle,
         )
-        assert await processor.process_next() == MessageStatus.PROCESSED
+        handler = ResilientInboxProcessor(
+            _processor=processor, _breaker=await app.get(InboxCircuitBreaker)
+        )
+
+        assert await handler.process_next(delay_ms=2000) == MessageStatus.PROCESSED
         now += 1.1
-        assert await processor.process_next() == MessageStatus.PROCESSED
-        assert await processor.process_next() is None
+        assert await handler.process_next(delay_ms=2000) == MessageStatus.PROCESSED
+        assert await handler.process_next(delay_ms=2000) is None
 
         report = await asyncio.to_thread(read_metrics, unused_tcp_port)
 
+        assert (
+            'discord_guild_inbox_polls_total{outcome="processed",subscription="command"} 2.0'
+            in report
+        )
+        assert (
+            'discord_guild_inbox_polls_total{outcome="empty",subscription="command"} 1.0'
+            in report
+        )
+        assert (
+            'discord_guild_inbox_deferral_seconds_count{subscription="command"} 0.0'
+            in report
+        )
+
+        assert (
+            'discord_guild_circuit_breaker_state{dependency="cockroachdb",state="closed"} 1.0'
+            in report
+        )
+        assert (
+            'discord_guild_circuit_breaker_probes_total{dependency="cockroachdb"} 0.0'
+            in report
+        )
+        assert (
+            'discord_guild_circuit_breaker_openings_total{dependency="cockroachdb"} 0.0'
+            in report
+        )
+
         for name, value in (
+            ("processing_seconds_count", 3),
             ("candidate_hits_total", 2),
             ("candidate_misses_total", 1),
             ("candidate_expired_total", 1),
@@ -668,6 +738,13 @@ async def test_query_timeouts_do_not_starve_other_partitions(
 
     assert (
         registry.get_sample_value(
+            DEFERRALS,
+            {"subscription": "command", "reason": "query_timeout", "outcome": "error"},
+        )
+        == 2
+    )
+    assert (
+        registry.get_sample_value(
             "discord_guild_inbox_timeout_deferrals_unsaved_total",
             {"subscription": "command"},
         )
@@ -740,7 +817,7 @@ async def test_timeout_deferral_survives_restart_and_serialization_retry(
 
     async def conflicting_save(
         *, delay_ms: int, error_code: str, count_failure: bool
-    ) -> bool:
+    ) -> DeferralOutcome:
         nonlocal attempts
         attempts += 1
         saved = await save(
@@ -758,10 +835,23 @@ async def test_timeout_deferral_survives_restart_and_serialization_retry(
         processor = replace(processor, _handle=stalled)
         assert (
             await processor.process_with_recovery(delay_ms=2000)
-            == MessageStatus.PENDING
+            is DeferralOutcome.SAVED
         )
 
     assert attempts == 2
+    assert (
+        registry.get_sample_value(
+            "discord_guild_inbox_deferral_seconds_count", {"subscription": "command"}
+        )
+        == 1
+    )
+    assert (
+        registry.get_sample_value(
+            DEFERRALS,
+            {"subscription": "command", "reason": "query_timeout", "outcome": "saved"},
+        )
+        == 1
+    )
     assert (
         registry.get_sample_value(
             "discord_guild_inbox_timeout_deferrals_saved_total",
@@ -778,8 +868,11 @@ async def test_timeout_deferral_survives_restart_and_serialization_retry(
     )
 
     async with session.begin():
-        assert not await inbox.defer_selected(
-            delay_ms=10, error_code="stale", count_failure=False
+        assert (
+            await inbox.defer_selected(
+                delay_ms=10, error_code="stale", count_failure=False
+            )
+            is DeferralOutcome.STALE
         )
 
     async with (
@@ -937,3 +1030,126 @@ async def test_reservation_survives_timeout_until_deferral_is_saved(
                 member_observed.event_id, subscription=COMMAND
             )
             assert await replica.get_next_pending(subscription=COMMAND) == follower
+
+
+@pytest.mark.parametrize("kind", [InboxProcessor, EvidenceInboxProcessor])
+async def test_timeout_deferral_is_stale_after_another_worker_commits(
+    queue_request: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    kind: type[InboxProcessor],
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(kind)
+    subscription = processor.subscription
+    registry = CollectorRegistry()
+    processor.selector.buffer.metrics = create_inbox_metrics(registry)[subscription]
+    item = replace(member_observed, joined_at=member_observed.observed_at)
+
+    async with session.begin():
+        await inbox.add(item, subscription=COMMAND)
+
+    async def stalled(event: BaseIntegrationEvent) -> None:
+        await processor._handle(event)
+
+        async with asyncio.timeout(0.1):
+            await session.execute(text("SELECT pg_sleep(2)"))
+
+    first = replace(processor, _handle=stalled)
+    save = inbox.defer_selected
+
+    async with (
+        create_container(engine_provider(migration_engine)) as app,
+        app() as request,
+    ):
+        second = await request.get(kind)
+
+        async def delayed_save(
+            *, delay_ms: int, error_code: str, count_failure: bool
+        ) -> DeferralOutcome:
+            assert await second.process_next() == MessageStatus.PROCESSED
+
+            return await save(
+                delay_ms=delay_ms, error_code=error_code, count_failure=count_failure
+            )
+
+        with patch.object(inbox, "defer_selected", delayed_save):
+            assert (
+                await first.process_with_recovery(delay_ms=2000)
+                is DeferralOutcome.STALE
+            )
+
+        assert first.selector.blocked is None
+        assert first.selector.first() is None
+        assert first.selector.cursor is None
+        assert await first.process_next() is None
+
+    labels = {"subscription": subscription.value, "reason": "query_timeout"}
+
+    for outcome, count in (("saved", 0), ("stale", 1), ("error", 0)):
+        assert (
+            registry.get_sample_value(DEFERRALS, {**labels, "outcome": outcome})
+            == count
+        )
+
+    row = InboxDeliveryModel
+
+    async with session.begin():
+        delivery = await session.scalar(
+            select(row).where(
+                row.subscription == subscription, row.event_id == item.event_id
+            )
+        )
+        assert delivery is not None
+        assert delivery.status == MessageStatus.PROCESSED
+        assert delivery.next_attempt_at is None
+        assert delivery.failure_count == 0
+
+
+@pytest.mark.parametrize("buffered", [False, True])
+@pytest.mark.parametrize("error", [RuntimeError, TimeoutError])
+async def test_skipped_deferral_continues_with_another_group(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    buffered: bool,
+    error: type[Exception],
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(InboxProcessor)
+    first = member_observed
+    follower = member_update(first)
+    healthy = replace(member_update(follower), guild_id="99")
+
+    async with session.begin():
+        for item in (first, follower, healthy):
+            await inbox.add(item, subscription=COMMAND)
+
+    attempts: list[BaseIntegrationEvent] = []
+
+    async def handle(event: BaseIntegrationEvent) -> None:
+        attempts.append(event)
+
+        if len(attempts) == 1:
+            raise error
+
+    if buffered:
+        processor.selector.processed = (
+            processor.selector.buffer.settings.max_consecutive_claims
+        )
+
+    worker = replace(processor, _handle=handle)
+
+    with patch.object(inbox, "defer_selected", return_value=DeferralOutcome.SKIPPED):
+        assert (
+            await worker.process_with_recovery(delay_ms=2000) is DeferralOutcome.SKIPPED
+        )
+
+    assert await worker.process_next() is MessageStatus.PROCESSED
+    assert attempts == [first, healthy]
+
+    for _ in range(2):
+        assert await worker.process_next() is MessageStatus.PROCESSED
+
+    assert attempts == [first, healthy, first, follower]

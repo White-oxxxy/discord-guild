@@ -60,13 +60,13 @@ class InboxRunner:
                     if stop.is_set():
                         return
 
-                    status = await handler.process_next(
+                    result = await handler.process_next(
                         delay_ms=self.settings.error_interval_ms
                     )
 
-                if isinstance(status, CircuitBreakerSkipped):
-                    delay = status.retry_after_seconds
-                elif status is None:
+                if isinstance(result, CircuitBreakerSkipped):
+                    delay = result.retry_after_seconds
+                elif result is None:
                     delay = self.settings.idle_interval_ms / 1000
                 else:
                     continue

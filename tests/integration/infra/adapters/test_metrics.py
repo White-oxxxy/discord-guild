@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Callable
 from http.client import HTTPConnection
 from threading import Event
 from unittest.mock import patch
@@ -109,10 +110,12 @@ async def test_shutdown_during_scrape(unused_tcp_port: int) -> None:
     release = Event()
     read = ReviewMetricsCollector._read
 
-    def wait_for_shutdown(collector: ReviewMetricsCollector) -> ReviewSnapshot:
+    def wait_for_shutdown(
+        collector: ReviewMetricsCollector, snapshot: Callable[[], ReviewSnapshot]
+    ) -> ReviewSnapshot:
         loop.call_soon_threadsafe(reading.set)
         assert release.wait(timeout=5)
-        return read(collector)
+        return read(collector, snapshot)
 
     with patch.object(ReviewMetricsCollector, "_read", wait_for_shutdown):
         server = make_factory(unused_tcp_port, ReviewMetrics()).create()

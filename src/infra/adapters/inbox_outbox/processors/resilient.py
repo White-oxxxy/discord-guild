@@ -5,7 +5,7 @@ from src.infra.adapters.circuit_breaker.breaker import (
     CircuitBreaker,
     CircuitBreakerSkipped,
 )
-from src.infra.adapters.inbox_outbox.message import MessageStatus
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 
 InboxCircuitBreaker = NewType("InboxCircuitBreaker", CircuitBreaker)
@@ -22,15 +22,32 @@ class ResilientInboxProcessor[T: InboxProcessor]:
 
     async def process_next(
         self, *, delay_ms: int
-    ) -> MessageStatus | CircuitBreakerSkipped | None:
-        result = await self._breaker.run(
-            lambda: self._processor.process_with_recovery(delay_ms=delay_ms)
-        )
+    ) -> MessageStatus | DeferralOutcome | CircuitBreakerSkipped | None:
+        metrics = self._processor.selector.metrics
+
+        try:
+            result = await self._breaker.run(
+                lambda: self._processor.process_with_recovery(delay_ms=delay_ms)
+            )
+        except Exception:
+            if metrics is not None:
+                metrics.polls["error"].inc()
+
+            raise
+
+        if metrics is None:
+            return result
 
         if isinstance(result, CircuitBreakerSkipped):
-            metrics = self._processor.selector.metrics
+            metrics.skipped.inc()
+            outcome = "circuit_skipped"
+        elif result is None:
+            outcome = "empty"
+        elif result is DeferralOutcome.SAVED:
+            outcome = "deferred"
+        else:
+            outcome = result.value.lower()
 
-            if metrics is not None:
-                metrics.skipped.inc()
+        metrics.polls[outcome].inc()
 
         return result

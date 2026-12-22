@@ -13,7 +13,11 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxSubscription,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -91,7 +95,10 @@ async def test_partition_transitions(
         await attempt.rollback()
 
     async with session.begin():
-        assert await inbox.defer_selected(delay_ms=600000, error_code="test")
+        assert (
+            await inbox.defer_selected(delay_ms=600000, error_code="test")
+            is DeferralOutcome.SAVED
+        )
         await projection.refresh(guild)
         assert not await reader.find_batch(subscription=COMMAND)
 

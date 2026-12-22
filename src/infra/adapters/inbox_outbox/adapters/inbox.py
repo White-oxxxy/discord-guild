@@ -35,6 +35,7 @@ from src.infra.adapters.inbox_outbox.mappers import (
     InboxEventMapper,
 )
 from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
     InboxMessage,
     InboxSubscription,
     MessageStatus,
@@ -301,14 +302,27 @@ class SQLAlchemyInboxAdapter(Inbox):
         self._selected = None
         self.first_candidate = None
 
+    async def _lock_delivery(self, identity: UUID) -> bool:
+        delivery = InboxDeliveryModel
+        statement = (
+            select(delivery.id)
+            .where(delivery.id == identity)
+            .with_for_update(skip_locked=True)
+        )
+
+        return await self._session.scalar(statement) is not None
+
     @override
     async def defer_selected(
         self, *, delay_ms: int, error_code: str, count_failure: bool = True
-    ) -> bool:
+    ) -> DeferralOutcome:
         if self._selected is None:
-            return False
+            return DeferralOutcome.STALE
 
         identity, failures, version = self._selected
+        if not await self._lock_delivery(identity):
+            return DeferralOutcome.SKIPPED
+
         failure_count = failures + 1 if count_failure else failures
         delivery = InboxDeliveryModel
         statement = (
@@ -330,7 +344,7 @@ class SQLAlchemyInboxAdapter(Inbox):
         event_id = await self._session.scalar(statement)
 
         if event_id is None:
-            return False
+            return DeferralOutcome.STALE
 
         logger.debug(
             "Inbox delivery deferral awaiting commit",
@@ -342,7 +356,7 @@ class SQLAlchemyInboxAdapter(Inbox):
             },
         )
 
-        return True
+        return DeferralOutcome.SAVED
 
     @override
     async def mark_as_processed(
