@@ -1,2 +1,1 @@
 versions/ — ревизии Alembic для Guild.
-Команды для разработки описаны в разделе «Миграции CockroachDB» в README.md сервиса.
