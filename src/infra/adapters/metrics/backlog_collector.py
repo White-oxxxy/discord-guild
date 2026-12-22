@@ -16,6 +16,10 @@ class BacklogCollector:
     _metrics: BacklogMetrics
 
     def collect(self) -> Iterator[Metric]:
+        yield from self._review()
+        yield from self._inbox()
+
+    def _review(self) -> Iterator[Metric]:
         snapshot = self._metrics.backlog
 
         if snapshot is None:
@@ -46,5 +50,33 @@ class BacklogCollector:
         yield GaugeMetricFamily(
             prefix + "backlog_snapshot_timestamp_seconds",
             "Database time of last successful backlog snapshot",
+            value=snapshot.measured_at.timestamp(),
+        )
+
+    def _inbox(self) -> Iterator[Metric]:
+        snapshot = self._metrics.inbox
+
+        if snapshot is None:
+            return
+
+        prefix = "discord_guild_inbox_"
+        age = GaugeMetricFamily(
+            prefix + "oldest_ready_age_seconds",
+            "Time since enqueue of the oldest eligible group head at last snapshot",
+            labels=["subscription"],
+        )
+
+        for subscription, oldest in (
+            ("command", snapshot.command),
+            ("evidence", snapshot.evidence),
+        ):
+            if oldest is not None:
+                seconds = (snapshot.measured_at - oldest).total_seconds()
+                age.add_metric([subscription], max(0, seconds))
+
+        yield age
+        yield GaugeMetricFamily(
+            prefix + "backlog_snapshot_timestamp_seconds",
+            "Database time of last successful Inbox snapshot",
             value=snapshot.measured_at.timestamp(),
         )

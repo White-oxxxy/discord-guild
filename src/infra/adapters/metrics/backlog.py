@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.infra.adapters.event_store.metrics import (
     ReviewQueue,
 )
+from src.infra.adapters.metrics.inbox_backlog import InboxBacklogSnapshot
 from src.infra.db.models.member_reassessment import (
     MemberReassessmentJobModel,
     MemberReevaluationJobModel,
@@ -44,6 +45,7 @@ class BacklogSnapshot:
 )
 class BacklogMetrics:
     backlog: BacklogSnapshot | None = field(default=None, init=False)
+    inbox: InboxBacklogSnapshot | None = field(default=None, init=False)
 
 
 def _counts(

@@ -14,6 +14,10 @@ from src.infra.adapters.metrics.backlog import (
     QueueBacklog,
 )
 from src.infra.adapters.metrics.backlog_collector import BacklogCollector
+from src.infra.adapters.metrics.inbox_backlog import (
+    InboxBacklogReader,
+    InboxBacklogSnapshot,
+)
 from src.infra.adapters.metrics.sampler import BacklogSampler
 from src.infra.adapters.metrics.settings import ExporterSettings
 from src.infra.config_loader import load_config
@@ -25,6 +29,7 @@ async def test_backlog_keeps_last_success() -> None:
     reader = AsyncMock(spec=BacklogReader)
     sampler = BacklogSampler(
         _reader=reader,
+        _inbox=AsyncMock(spec=InboxBacklogReader),
         _metrics=metrics,
         _settings=ExporterSettings(backlog_timeout_seconds=0.01),
     )
@@ -69,6 +74,7 @@ async def test_backlog_cancellation_preserves_snapshot() -> None:
     reader.read.side_effect = read
     sampler = BacklogSampler(
         _reader=reader,
+        _inbox=AsyncMock(spec=InboxBacklogReader),
         _metrics=metrics,
         _settings=ExporterSettings(),
     )
@@ -152,3 +158,58 @@ def test_backlog_snapshot_series() -> None:
         )
         == 0
     )
+
+
+async def test_inbox_and_review_snapshots_refresh_independently(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    metrics = BacklogMetrics()
+    registry = CollectorRegistry()
+    registry.register(BacklogCollector(_metrics=metrics))
+    review = AsyncMock(spec=BacklogReader)
+    inbox = AsyncMock(spec=InboxBacklogReader)
+    sampler = BacklogSampler(
+        _reader=review, _inbox=inbox, _metrics=metrics, _settings=ExporterSettings()
+    )
+    now = datetime.now(UTC)
+    age = "discord_guild_inbox_oldest_ready_age_seconds"
+    timestamp = "discord_guild_inbox_backlog_snapshot_timestamp_seconds"
+    command = {"subscription": "command"}
+    evidence = {"subscription": "evidence"}
+    assert registry.get_sample_value(timestamp) is None
+
+    review.read.side_effect = SQLAlchemyError()
+    inbox.read.return_value = InboxBacklogSnapshot(
+        measured_at=now, command=now - timedelta(seconds=42), evidence=None
+    )
+    await sampler.refresh()
+
+    assert metrics.backlog is None
+    assert registry.get_sample_value(timestamp) == now.timestamp()
+    assert registry.get_sample_value(age, command) == 42
+    assert registry.get_sample_value(age, evidence) is None
+
+    review.read.side_effect = None
+    review.read.return_value = BacklogSnapshot(measured_at=now, queues=())
+    inbox.read.side_effect = TimeoutError()
+    await sampler.refresh()
+
+    assert [
+        (vars(record)["operation"], vars(record)["error_code"])
+        for record in caplog.records
+        if record.name == BacklogSampler.__module__
+    ] == [("review.backlog", "unknown"), ("inbox.backlog", "query_timeout")]
+    assert metrics.backlog is review.read.return_value
+    assert registry.get_sample_value(timestamp) == now.timestamp()
+    assert registry.get_sample_value(age, command) == 42
+    inbox.read.assert_awaited()
+
+    inbox.read.side_effect = None
+    inbox.read.return_value = InboxBacklogSnapshot(
+        measured_at=now + timedelta(seconds=30), command=None, evidence=now
+    )
+    await sampler.refresh()
+
+    assert registry.get_sample_value(age, command) is None
+    assert registry.get_sample_value(age, evidence) == 30
+    assert inbox.read.await_count == 3

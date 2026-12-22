@@ -11,12 +11,18 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.metrics.factory import MetricsServer
 from src.infra.adapters.metrics.sampler import BacklogSampler
+from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.member_reassessment import (
     MemberReassessmentJobModel,
     ReassessmentJobStatus,
 )
+from tests.factories.backlog import seed_delayed_inbox
 from tests.fixtures.metrics import read_metrics
 from tests.fixtures.network import ConnectionCut
+
+
+def measured_at(payload: str, timestamp: str) -> float:
+    return float(payload.split("\n" + timestamp)[1].splitlines()[0])
 
 
 async def wait_for_count(
@@ -61,13 +67,26 @@ backlog_interval_seconds = 0.1
 
     try:
         report = await wait_for_count(process, unused_tcp_port, 1)
+        async with asyncio.timeout(5):
+            while (
+                "discord_guild_inbox_backlog_snapshot_timestamp_seconds " not in report
+            ):
+                await asyncio.sleep(0.05)
+                report = await asyncio.to_thread(read_metrics, unused_tcp_port)
+
+        assert "discord_guild_inbox_oldest_ready_age_seconds{" not in report
         assert "discord_guild_review_oldest_ready_age_seconds" in report
         assert "discord_guild_review_backlog_snapshot_timestamp_seconds" in report
         assert "discord_guild_review_signals_received" not in report
         assert "circuit_breaker" not in report
 
         engine = await queue_request.get(AsyncEngine)
+        await seed_delayed_inbox(engine, 1)
+
         async with engine.begin() as connection:
+            await connection.execute(
+                update(InboxDeliveryModel).values(next_attempt_at=None)
+            )
             await connection.execute(
                 update(MemberReassessmentJobModel).values(
                     status=ReassessmentJobStatus.MANUAL
@@ -75,6 +94,13 @@ backlog_interval_seconds = 0.1
             )
 
         report = await wait_for_count(process, unused_tcp_port, 0)
+        age = 'discord_guild_inbox_oldest_ready_age_seconds{subscription="command"}'
+
+        async with asyncio.timeout(5):
+            while age not in report:
+                await asyncio.sleep(0.05)
+                report = await asyncio.to_thread(read_metrics, unused_tcp_port)
+
         assert (
             'discord_guild_review_jobs{queue="reassessment",state="manual"} 1.0'
             in report
@@ -135,7 +161,10 @@ backlog_timeout_seconds = 1.0
                 assert "discord_guild_review_jobs" not in await report()
 
                 cut.offline = False
-                while "discord_guild_review_jobs" not in await report():
+                while (
+                    "discord_guild_inbox_backlog_snapshot_timestamp_seconds "
+                    not in await report()
+                ):
                     await asyncio.sleep(0.05)
 
                 cut.disconnect()
@@ -166,10 +195,17 @@ backlog_timeout_seconds = 1.0
                 ):
                     await asyncio.sleep(0.05)
 
-                timestamp = "discord_guild_review_backlog_snapshot_timestamp_seconds "
-                assert float(after.split("\n" + timestamp)[1]) > float(
-                    before.split("\n" + timestamp)[1]
-                )
+                for name in ("review", "inbox"):
+                    timestamp = (
+                        f"discord_guild_{name}_backlog_snapshot_timestamp_seconds "
+                    )
+
+                    while measured_at(after, timestamp) <= measured_at(
+                        before, timestamp
+                    ):
+                        await asyncio.sleep(0.05)
+                        after = await report()
+
                 assert "discord_guild_review_oldest_ready_age_seconds{" not in after
             finally:
                 task.cancel()
