@@ -1,4 +1,5 @@
 import asyncio
+from dataclasses import replace
 
 import sqlalchemy as sa
 from alembic import context
@@ -40,7 +41,9 @@ def run_migrations(connection: sa.Connection) -> None:
 
 async def run_online() -> None:
     settings = load_config(CockroachSettings, "cockroach")
-    factory = CockroachEngineFactory(_settings=settings)
+    factory = CockroachEngineFactory(
+        _settings=replace(settings, command_timeout_seconds=None),
+    )
     engine = factory.create(url=migration_url(factory.create_url()))
 
     try:

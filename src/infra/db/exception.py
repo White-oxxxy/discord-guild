@@ -40,3 +40,14 @@ class DomainEventConversionException(ModelConversionException):
     @property
     def message(self) -> str:
         return f"Cannot convert domain event {self.event_id}"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class DatabaseConnectionTimeoutException(DatabaseException, TimeoutError):
+    @property
+    def message(self) -> str:
+        return "Database connection timed out"

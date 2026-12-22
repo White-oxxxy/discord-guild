@@ -17,6 +17,18 @@ class CockroachConfigValidator:
         if not settings.user.strip():
             raise ConfigError("Invalid cockroach.user")
 
+        for name, value in (
+            ("pool_size", settings.pool_size),
+            ("pool_timeout_seconds", settings.pool_timeout_seconds),
+            ("connect_timeout_seconds", settings.connect_timeout_seconds),
+            ("command_timeout_seconds", settings.command_timeout_seconds),
+        ):
+            if type(value) is not int or value < 1:
+                raise ConfigError(f"Invalid cockroach.{name}")
+
+        if type(settings.max_overflow) is not int or settings.max_overflow < 0:
+            raise ConfigError("Invalid cockroach.max_overflow")
+
         retry = settings.retry
 
         if retry.max_attempts < 1:

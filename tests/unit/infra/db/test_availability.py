@@ -10,7 +10,11 @@ from src.domain.event_store.exception import OptimisticLockException
 from src.infra.adapters.transactional_manager.exception import (
     TransactionalManagerFlushException,
 )
-from src.infra.db.availability import is_database_unavailable
+from src.infra.db.availability import (
+    DatabaseFailure,
+    DatabaseFailureClassifier,
+    is_database_unavailable,
+)
 
 
 @pytest.mark.parametrize(
@@ -20,8 +24,6 @@ from src.infra.db.availability import is_database_unavailable
         ConnectionResetError(),
         ConnectionDoesNotExistError(),
         OSError(ENETUNREACH, "offline"),
-        TimeoutError(),
-        PoolTimeoutError(),
         DBAPIError(None, None, Exception(), connection_invalidated=True),
         DBAPIError(None, None, Mock(sqlstate="08006")),
         DBAPIError(None, None, Mock(sqlstate="57P03")),
@@ -49,3 +51,26 @@ def test_flush_preserves_driver_failure(unavailable: bool) -> None:
 
 def test_domain_conflict_does_not_open_circuit() -> None:
     assert not is_database_unavailable(OptimisticLockException())
+
+
+@pytest.mark.parametrize(
+    ("error", "failure"),
+    [
+        (PoolTimeoutError(), DatabaseFailure.POOL_EXHAUSTED),
+        (TimeoutError(), DatabaseFailure.QUERY_TIMEOUT),
+        (
+            DBAPIError(None, None, Mock(sqlstate="40001")),
+            DatabaseFailure.SERIALIZATION_CONFLICT,
+        ),
+        (
+            DBAPIError(None, None, Mock(sqlstate="40003")),
+            DatabaseFailure.AMBIGUOUS_RESULT,
+        ),
+        (RuntimeError(), DatabaseFailure.UNKNOWN),
+    ],
+)
+def test_local_failure_does_not_open_circuit(
+    error: Exception, failure: DatabaseFailure
+) -> None:
+    assert DatabaseFailureClassifier.classify(error) is failure
+    assert not is_database_unavailable(error)

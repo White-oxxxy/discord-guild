@@ -22,6 +22,11 @@ class CockroachSettings:
     database: str
     user: str
     port: int = 26257
+    pool_size: int = 4
+    max_overflow: int = 0
+    pool_timeout_seconds: int = 2
+    connect_timeout_seconds: int = 5
+    command_timeout_seconds: int | None = 10
     pool_pre_ping: bool = True
     hide_parameters: bool = True
     expire_on_commit: bool = False

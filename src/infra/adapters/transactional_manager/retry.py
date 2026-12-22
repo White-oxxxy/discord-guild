@@ -12,9 +12,17 @@ from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.transactional_manager.exception import (
     TransactionalManagerCommitException,
 )
+from src.infra.db.availability import DatabaseFailure, DatabaseFailureClassifier
 from src.infra.db.settings import TransactionRetrySettings
 
 logger = logging.getLogger(__name__)
+
+
+def is_serialization_conflict(error: Exception) -> bool:
+    return (
+        DatabaseFailureClassifier.classify(error)
+        is DatabaseFailure.SERIALIZATION_CONFLICT
+    )
 
 
 @dataclass(
@@ -51,12 +59,7 @@ class TransactionRetry:
                     return await operation()
 
             except (DBAPIError, TransactionalManagerCommitException) as err:
-                error = err if isinstance(err, DBAPIError) else err.__cause__
-
-                if (
-                    not isinstance(error, DBAPIError)
-                    or getattr(error.orig, "sqlstate", None) != "40001"
-                ):
+                if not is_serialization_conflict(err):
                     raise
 
                 if attempt >= settings.max_attempts:
