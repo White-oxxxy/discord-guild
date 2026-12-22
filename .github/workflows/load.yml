@@ -1,0 +1,118 @@
+name: Guild load tests
+run-name: Guild · ${{ inputs.profile }} · ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Load test profile
+        type: choice
+        required: true
+        default: load-mixed
+        options:
+          - load-mixed
+          - load-crdb-memory
+          - load-crdb-gc
+          - load-inbox-failures
+          - load-inbox-backlog
+          - load-worker-backlog
+          - load-backlog
+          - load-taskiq
+          - load-timeouts
+          - load-timeouts-cluster
+          - load-fast-skips
+          - load-repeated-skips
+          - load-skip-locked
+          - load-deferrals
+          - load-reclaim
+          - load-reclaim-policy
+          - load-inbox-search
+          - load-lease
+          - load-lease-search
+          - load-lease-cluster
+          - load-selector
+          - load-partitions
+          - load-uncoordinated
+          - load-sql-gateway
+          - load-reconnect
+          - load
+
+permissions:
+  contents: read
+
+concurrency:
+  group: guild-load
+  cancel-in-progress: false
+
+jobs:
+  load:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Record runner and check Docker
+        run: |
+          REPORT="$RUNNER_TEMP/guild-load"
+          mkdir -p "$REPORT"
+          echo "REPORT=$REPORT" >> "$GITHUB_ENV"
+          {
+            echo "revision=$GITHUB_SHA"
+            echo "profile=$PROFILE"
+            uname -srmo
+            nproc
+            free -m
+            df -h .
+            docker version
+            docker compose version
+          } > "$REPORT/runner.txt"
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          enable-cache: false
+
+      - name: Install locked Guild environment
+        run: |
+          uv python install 3.15.1
+          uv sync --locked --managed-python --python 3.15.1
+          uv run --locked python -c "import sys; print(sys.version, sys.base_prefix)" >> "$REPORT/runner.txt"
+          uv tool install --python 3.15.1 rust-just==1.59.0
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Run selected profile
+        timeout-minutes: 75
+        run: bash scripts/load-ci.sh
+
+      - name: Summarize run
+        if: always()
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          REPORT="$RUNNER_TEMP/guild-load"
+          if [[ -f "$REPORT/pytest.log" ]]; then
+            sed -n '/^{"phase": .*"nodes": /p' "$REPORT/pytest.log" > "$REPORT/nodes.jsonl"
+            grep -E '^phase=|^calibration_live_ms=' "$REPORT/pytest.log" > "$REPORT/phases.txt" || true
+          fi
+          {
+            echo "### Guild load tests · $RESULT"
+            printf 'Profile: %s\n' "$PROFILE"
+            printf 'Commit: %s\n' "$GITHUB_SHA"
+            if [[ -f "$REPORT/pytest.log" ]]; then
+              echo '~~~'
+              tail -n 8 "$REPORT/pytest.log" | cut -c1-200
+              echo '~~~'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save load report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guild-load-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guild-load/
+          retention-days: 7
+          if-no-files-found: warn
