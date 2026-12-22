@@ -79,41 +79,86 @@ unit:
 integration:
     uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 
-load-taskiq:
+_stand-host:
+    @test "{{os()}}" != macos || { echo 'Run load tests on the dedicated Linux host.' >&2; exit 1; }
+
+stand $profile:
+    @bash scripts/load-stand.sh "$profile"
+
+load-taskiq: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/bootstrap/test_taskiq_load.py
 
-load-worker-backlog:
+load-worker-backlog: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/infra/adapters/test_worker_backlog_load.py
 
-load-inbox-search:
+load-inbox-search: _stand-host
     GUILD_INBOX_SEARCH=1 GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short --show-capture=no -x tests/integration/infra/inbox_outbox/test_lease_load.py::test_mixed_lease_cost
 
-load-lease-search:
+load-lease-search: _stand-host
     GUILD_LEASE_SEARCH=1 just load-lease
 
-load-lease-cluster:
+load-lease-cluster: _stand-host
     GUILD_LEASE_CLUSTER=1 just load-lease
 
-load-lease:
+load-lease: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short --show-capture=no -x tests/integration/infra/inbox_outbox/test_lease_load.py
 
-load-selector:
+load-inbox-failures: _stand-host
+    GUILD_COMPARE_DEFERRALS=failures just load-timeouts-cluster
+
+load-fast-skips: _stand-host
+    GUILD_COMPARE_DEFERRALS=fast just load-timeouts-cluster
+
+load-repeated-skips: _stand-host
+    GUILD_COMPARE_DEFERRALS=repeated just load-timeouts-cluster
+
+load-reclaim-policy: _stand-host
+    GUILD_COMPARE_RECLAIM=1 just load-reclaim
+
+load-reclaim: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short -x tests/integration/infra/inbox_outbox/test_reclaim_load.py
+
+load-skip-locked: _stand-host
+    GUILD_COMPARE_DEFERRALS=skip just load-timeouts-cluster
+
+load-deferrals: _stand-host
+    GUILD_COMPARE_DEFERRALS=1 just load-timeouts-cluster
+
+load-timeouts-cluster: _stand-host
+    GUILD_TIMEOUT_CLUSTER=1 just load-timeouts
+
+load-timeouts: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short -x tests/integration/infra/inbox_outbox/test_timeout_load.py
+
+load-selector: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short --show-capture=no tests/integration/infra/inbox_outbox/test_selector_load.py
 
-load-partitions:
+load-partitions: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short --show-capture=no tests/integration/infra/inbox_outbox/test_active_partitions_load.py
 
-load-backlog:
+load-inbox-backlog: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/adapters/test_inbox_backlog_load.py
+
+load-backlog: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/infra/adapters/test_backlog_load.py
 
-load:
+load: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/infra/db/test_event_store_load.py tests/integration/infra/inbox_outbox/test_role_load.py tests/integration/infra/inbox_outbox/test_inbox_load.py tests/integration/infra/adapters/test_backlog_load.py tests/integration/infra/adapters/test_worker_backlog_load.py tests/integration/bootstrap/test_taskiq_load.py
 
-load-uncoordinated:
+load-uncoordinated: _stand-host
     GUILD_LOAD_TESTS=1 GUILD_LOAD_UNCOORDINATED=1 uv run --locked pytest -q -s --log-level=CRITICAL tests/integration/infra/db/test_event_store_load.py
 
-load-sql-gateway:
+load-sql-gateway: _stand-host
     GUILD_SQL_GATEWAY_TEST=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_sql_gateway_load.py
 
-load-reconnect:
+load-reconnect: _stand-host
     GUILD_RECONNECT_TEST=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_reconnect_load.py
+
+load-mixed: _stand-host
+    GUILD_LOAD_TESTS=1 GUILD_MIXED_LOAD=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_mixed_load.py
+
+load-crdb-memory: _stand-host
+    GUILD_MEMORY_PROFILE=1 just load-mixed
+
+load-crdb-gc: _stand-host
+    GUILD_GC_CONTROL=1 just load-mixed

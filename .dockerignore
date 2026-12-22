@@ -16,3 +16,4 @@ docker_compose
 AGENTS.md
 pyrightconfig.json
 .pre-commit-config.yaml
+.load-results
