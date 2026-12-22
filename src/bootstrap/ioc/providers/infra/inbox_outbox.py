@@ -1,16 +1,32 @@
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+
 from dishka import Provider, Scope, provide
 
 from src.application.ports.transactional_manager import TransactionalManager
+from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
+from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
+    SQLAlchemyInboxCandidateReader,
+)
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
+from src.infra.adapters.inbox_outbox.candidate_buffer import InboxCandidateBuffer
+from src.infra.adapters.inbox_outbox.candidate_selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
 )
+from src.infra.adapters.inbox_outbox.processors.resilient import (
+    InboxCircuitBreaker,
+    ResilientInboxProcessor,
+)
 from src.infra.adapters.inbox_outbox.processors.review import RejectedCommandReview
+from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.metrics.inbox import InboxMetrics
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.adapters.observations.directory_sync.handler import (
@@ -25,10 +41,66 @@ from src.infra.adapters.observations.member_audit.handler import (
 )
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
+from src.infra.db.availability import is_database_unavailable
 from src.infra.projections.directory import DirectoryPositionProjection
 
 
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class InboxSelectors:
+    command: InboxCandidateSelector
+    evidence: InboxCandidateSelector
+
+
 class InboxOutboxProvider(Provider):
+    @provide(scope=Scope.APP)
+    def inbox_breaker(self, settings: InboxSettings) -> InboxCircuitBreaker:
+        return InboxCircuitBreaker(
+            CircuitBreaker(
+                settings=settings.circuit_breaker,
+                is_unavailable=is_database_unavailable,
+            )
+        )
+
+    @provide(scope=Scope.REQUEST)
+    def resilient[T: InboxProcessor](
+        self, processor: T, breaker: InboxCircuitBreaker
+    ) -> ResilientInboxProcessor[T]:
+        return ResilientInboxProcessor(_processor=processor, _breaker=breaker)
+
+    @provide(scope=Scope.APP)
+    async def selectors(
+        self, settings: InboxSettings, metrics: dict[InboxSubscription, InboxMetrics]
+    ) -> AsyncIterator[InboxSelectors]:
+        selectors = InboxSelectors(
+            command=InboxCandidateSelector(
+                buffer=InboxCandidateBuffer(
+                    settings=settings, metrics=metrics.get(InboxSubscription.COMMAND)
+                ),
+                subscription=InboxSubscription.COMMAND,
+            ),
+            evidence=InboxCandidateSelector(
+                buffer=InboxCandidateBuffer(
+                    settings=settings, metrics=metrics.get(InboxSubscription.EVIDENCE)
+                ),
+                subscription=InboxSubscription.EVIDENCE,
+            ),
+        )
+
+        try:
+            yield selectors
+        finally:
+            selectors.command.reset()
+            selectors.evidence.reset()
+
+    candidates = provide(
+        SQLAlchemyInboxCandidateReader,
+        provides=InboxCandidateReader,
+        scope=Scope.REQUEST,
+    )
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
     member_evidence = provide(MemberEvidenceObservedHandler, scope=Scope.REQUEST)
@@ -45,6 +117,8 @@ class InboxOutboxProvider(Provider):
     def processor(
         self,
         inbox: Inbox,
+        reader: InboxCandidateReader,
+        selectors: InboxSelectors,
         manager: TransactionalManager,
         handler: DirectoryObservationHandler,
         retry: TransactionRetry,
@@ -53,7 +127,9 @@ class InboxOutboxProvider(Provider):
             inbox,
             manager,
             handler.handle,
+            reader,
             subscription=InboxSubscription.COMMAND,
+            selector=selectors.command,
             _retry=retry,
         )
 
@@ -61,8 +137,17 @@ class InboxOutboxProvider(Provider):
     def evidence_processor(
         self,
         inbox: Inbox,
+        reader: InboxCandidateReader,
+        selectors: InboxSelectors,
         manager: TransactionalManager,
         handler: MemberEvidenceObservedHandler,
         retry: TransactionRetry,
     ) -> EvidenceInboxProcessor:
-        return EvidenceInboxProcessor(inbox, manager, handler.handle, _retry=retry)
+        return EvidenceInboxProcessor(
+            inbox,
+            manager,
+            handler.handle,
+            reader,
+            selector=selectors.evidence,
+            _retry=retry,
+        )

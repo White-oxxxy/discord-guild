@@ -1,5 +1,6 @@
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import override
 from uuid import UUID
 
@@ -8,6 +9,7 @@ from sqlalchemy import (
     Select,
     Update,
     func,
+    or_,
     select,
     update,
 )
@@ -17,9 +19,13 @@ from sqlalchemy.exc import (
     SQLAlchemyError,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from src.domain.uuid7 import uuid7_native
-from src.infra.adapters.inbox_outbox.adapters.pending import next_pending
+from src.infra.adapters.inbox_outbox.candidate import (
+    InboxCandidate,
+    InboxCandidateCursor,
+)
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageAlreadyExistException,
     InboxMessageConflictException,
@@ -32,6 +38,10 @@ from src.infra.adapters.inbox_outbox.message import (
     InboxMessage,
     InboxSubscription,
     MessageStatus,
+)
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
+    CANDIDATE_BATCH_SIZE,
+    InboxCandidateReader,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.subscriptions import InboxSubscriptionPolicy
@@ -52,6 +62,8 @@ class SQLAlchemyInboxAdapter(Inbox):
     _session: AsyncSession
     _model_message_convertor: InboxMessageModelConvertor
     _events: InboxEventMapper
+    _reader: InboxCandidateReader
+    _selected: tuple[UUID, int, datetime] | None = field(default=None, init=False)
 
     @override
     async def add(
@@ -131,58 +143,206 @@ class SQLAlchemyInboxAdapter(Inbox):
         *,
         subscription: InboxSubscription,
     ) -> BaseIntegrationEvent | None:
-        with LogContext(
-            operation="inbox.get_next_pending",
-            subscription=subscription.value,
-        ):
-            delivery = await next_pending(
-                self._session,
-                InboxDeliveryModel,
-                InboxDeliveryModel.subscription == subscription,
+        first = await self.try_first(subscription=subscription)
+
+        if not isinstance(first, InboxCandidate):
+            return first
+
+        cursor = None
+
+        while True:
+            page = await self._reader.read_page(
+                subscription=subscription,
+                blocked=first,
+                cursor=cursor,
+                size=CANDIDATE_BATCH_SIZE,
             )
 
-            if delivery is None:
-                logger.debug(
-                    msg="Inbox: no pending messages",
-                    extra={
-                        "log_type": LogType.DEV,
-                    },
-                )
+            for _, candidate in page.heads:
+                event = await self.claim(candidate)
 
+                if event is not None:
+                    return event
+
+            if not page.heads or page.through is None:
                 return None
 
-            with event_log_context(delivery.message):
-                logger.info(
-                    msg="Inbox: picked pending message",
+            last = page.heads[-1][0]
+
+            if last >= page.through:
+                return None
+
+            cursor = InboxCandidateCursor(after=last, through=page.through)
+
+    @override
+    async def try_first(
+        self,
+        *,
+        subscription: InboxSubscription,
+    ) -> BaseIntegrationEvent | InboxCandidate | None:
+        self.reset_selection()
+        row = InboxDeliveryModel
+        statement = (
+            select(row.id, row.source_context, row.aggregate_type, row.queue_key)
+            .where(
+                row.subscription == subscription,
+                row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
+            )
+            .order_by(row.event_created_at, row.id)
+            .limit(1)
+        )
+        first = (await self._session.execute(statement)).first()
+
+        if first is None:
+            return None
+
+        self.first_candidate = InboxCandidate(
+            subscription=subscription,
+            source_context=first.source_context,
+            aggregate_type=first.aggregate_type,
+            queue_key=first.queue_key,
+        )
+        event = await self._claim_by_id(first.id, subscription)
+
+        return event if event is not None else self.first_candidate
+
+    @override
+    async def claim(self, candidate: InboxCandidate) -> BaseIntegrationEvent | None:
+        self.reset_selection()
+        row = InboxDeliveryModel
+        head = (
+            select(row.id)
+            .where(
+                row.subscription == candidate.subscription,
+                row.source_context == candidate.source_context,
+                row.aggregate_type == candidate.aggregate_type,
+                row.queue_key == candidate.queue_key,
+                row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
+            )
+            .order_by(row.event_created_at, row.id)
+            .limit(1)
+        )
+
+        identity = await self._session.scalar(head)
+
+        if identity is None:
+            return None
+
+        return await self._claim_by_id(identity, candidate.subscription)
+
+    async def _claim_by_id(
+        self, identity: UUID, subscription: InboxSubscription
+    ) -> BaseIntegrationEvent | None:
+        row = InboxDeliveryModel
+        statement = (
+            select(row)
+            .where(
+                row.id == identity,
+                row.subscription == subscription,
+                row.status == MessageStatus.PENDING,
+                or_(row.next_attempt_at.is_(None), row.next_attempt_at <= func.now()),
+            )
+            .with_for_update(skip_locked=True)
+        )
+
+        with LogContext(operation="inbox.claim", subscription=subscription.value):
+            delivery = await self._session.scalar(statement)
+
+            return await self._process_delivery(delivery)
+
+    async def _process_delivery(
+        self, delivery: InboxDeliveryModel | None
+    ) -> BaseIntegrationEvent | None:
+        if delivery is None:
+            return None
+
+        self._selected = (delivery.id, delivery.failure_count, delivery.updated_at)
+
+        with event_log_context(delivery.message):
+            logger.info(
+                msg="Inbox: picked pending message",
+                extra={
+                    "event_id": delivery.event_id,
+                    "log_type": LogType.DEV,
+                },
+            )
+
+            delivery.status = MessageStatus.PROCESSING
+
+            try:
+                await self._session.flush()
+
+            except SQLAlchemyError as err:
+                logger.exception(
+                    msg="Inbox: flush error while changing status to PROCESSING",
                     extra={
-                        "event_id": delivery.event_id,
+                        "error_type": type(err).__name__,
                         "log_type": LogType.DEV,
                     },
                 )
 
-                delivery.status = MessageStatus.PROCESSING
+                raise
 
-                try:
-                    await self._session.flush()
+            message: InboxMessage = self._model_message_convertor.from_delivery(
+                delivery
+            )
 
-                except SQLAlchemyError as err:
-                    logger.exception(
-                        msg="Inbox: flush error while changing status to PROCESSING",
-                        extra={
-                            "error_type": type(err).__name__,
-                            "log_type": LogType.DEV,
-                        },
-                    )
+            event: BaseIntegrationEvent = self._events.to_event(message=message)
 
-                    raise
+            return event
 
-                message: InboxMessage = self._model_message_convertor.from_delivery(
-                    delivery
-                )
+    @property
+    @override
+    def has_selection(self) -> bool:
+        return self._selected is not None
 
-                event: BaseIntegrationEvent = self._events.to_event(message=message)
+    @override
+    def reset_selection(self) -> None:
+        self._selected = None
+        self.first_candidate = None
 
-                return event
+    @override
+    async def defer_selected(
+        self, *, delay_ms: int, error_code: str, count_failure: bool = True
+    ) -> bool:
+        if self._selected is None:
+            return False
+
+        identity, failures, version = self._selected
+        failure_count = failures + 1 if count_failure else failures
+        delivery = InboxDeliveryModel
+        statement = (
+            update(delivery)
+            .where(
+                delivery.id == identity,
+                delivery.status == MessageStatus.PENDING,
+                delivery.failure_count == failures,
+                delivery.updated_at == version,
+            )
+            .values(
+                failure_count=failure_count,
+                next_attempt_at=func.now() + timedelta(milliseconds=delay_ms),
+                last_error_code=error_code,
+            )
+            .returning(delivery.event_id)
+            .execution_options(synchronize_session=False)
+        )
+        event_id = await self._session.scalar(statement)
+
+        if event_id is None:
+            return False
+
+        logger.debug(
+            "Inbox delivery deferral awaiting commit",
+            extra={
+                "log_type": LogType.DEV,
+                "event_id": event_id,
+                "failure_count": failure_count,
+                "error_type": error_code,
+            },
+        )
+
+        return True
 
     @override
     async def mark_as_processed(
@@ -220,6 +380,8 @@ class SQLAlchemyInboxAdapter(Inbox):
             .values(
                 status=status,
                 retry_key=retry_key,
+                next_attempt_at=None,
+                last_error_code=None,
                 processed_at=func.now() if status == MessageStatus.PROCESSED else None,
             )
             .returning(InboxDeliveryModel.id)
@@ -313,11 +475,22 @@ class SQLAlchemyInboxAdapter(Inbox):
         *,
         subscription: InboxSubscription,
     ) -> list[BaseIntegrationEvent]:
+        blocked = aliased(InboxDeliveryModel)
+        deferred = select(blocked.id).where(
+            blocked.subscription == subscription,
+            blocked.source_context == InboxDeliveryModel.source_context,
+            blocked.aggregate_type == InboxDeliveryModel.aggregate_type,
+            blocked.queue_key == InboxDeliveryModel.queue_key,
+            blocked.status == MessageStatus.PENDING,
+            blocked.next_attempt_at > func.now(),
+        )
+
         stmt: Select[InboxDeliveryModel] = (
             select(InboxDeliveryModel)
             .where(
                 InboxDeliveryModel.subscription == subscription,
                 InboxDeliveryModel.status == MessageStatus.PENDING,
+                ~deferred.exists(),
             )
             .with_for_update(skip_locked=True)
         )

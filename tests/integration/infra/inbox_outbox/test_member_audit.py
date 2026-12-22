@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.member_audit.base import GuildMemberAuditAggregate
 from src.domain.event.member import (
@@ -17,6 +18,7 @@ from src.domain.event.member import (
 )
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -218,7 +220,12 @@ async def test_rollback_audit_and_retry(
         raise RuntimeError("interrupted")
 
     processor = InboxProcessor(
-        inbox, manager, fail, subscription=InboxSubscription.COMMAND
+        inbox,
+        manager,
+        fail,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=InboxSubscription.COMMAND,
     )
 
     with pytest.raises(RuntimeError, match="interrupted"):

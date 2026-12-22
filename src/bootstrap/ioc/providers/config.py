@@ -1,10 +1,12 @@
 from dishka import Provider, Scope, provide
 
 from src.bootstrap.config import Config
+from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
+    SignalSenderSettings,
     TaskiqKafkaSettings,
     WorkerSettings,
 )
@@ -67,3 +69,17 @@ class ConfigProvider(Provider):
             raise ConfigError("Missing configuration section exporter")
 
         return config.exporter
+
+    @provide(scope=Scope.APP)
+    def sender(self, config: Config) -> SignalSenderSettings:
+        if config.sender is None:
+            raise ConfigError("Missing configuration section sender")
+
+        return config.sender
+
+    @provide(scope=Scope.APP)
+    def inbox(self, config: Config) -> InboxSettings:
+        if config.inbox is None:
+            raise ConfigError("Missing configuration section inbox")
+
+        return config.inbox

@@ -1,5 +1,6 @@
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -45,6 +46,9 @@ def configure_processes(
     shutdown_timeout: int,
     *,
     metrics_port: int | None = None,
+    interval_seconds: int = 1,
+    batch_size: int = 100,
+    auto_offset_reset: Literal["earliest", "latest"] = "earliest",
 ) -> None:
     monkeypatch.delenv("KAFKA_SASL_USERNAME", raising=False)
     monkeypatch.delenv("KAFKA_SASL_PASSWORD", raising=False)
@@ -52,10 +56,19 @@ def configure_processes(
         config_path.read_text()
         + f"""
 [logging]
+[inbox]
+candidate_batch_size = 16
+candidate_ttl_ms = 1000
+max_candidate_rounds = 2
+max_consecutive_claims = 8
+max_candidate_batches = 8
+idle_interval_ms = 50
+error_interval_ms = 200
+shutdown_timeout_seconds = {shutdown_timeout}
 [scheduler]
-interval_seconds = 1
+interval_seconds = {interval_seconds}
 [worker]
-batch_size = 100
+batch_size = {batch_size}
 batch_timeout_seconds = 10
 signal_max_age_seconds = 30
 shutdown_timeout_seconds = {shutdown_timeout}
@@ -69,6 +82,6 @@ group_id = "{signal_settings.group_id}"
 reassessment_topic = "{signal_settings.reassessment_topic}"
 reevaluation_topic = "{signal_settings.reevaluation_topic}"
 auto_commit_interval_ms = {signal_settings.auto_commit_interval_ms}
-auto_offset_reset = "earliest"
+auto_offset_reset = "{auto_offset_reset}"
 """
     )

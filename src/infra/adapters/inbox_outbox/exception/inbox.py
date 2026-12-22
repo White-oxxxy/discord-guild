@@ -80,3 +80,14 @@ class InboxMessageConflictException(InboxException):
     @property
     def message(self) -> str:
         return f"Conflicting content for inbox event {self.event_id}"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidInboxCandidateBatchException(InboxException):
+    @property
+    def message(self) -> str:
+        return "Invalid Inbox candidate batch or subscription"

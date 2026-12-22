@@ -13,6 +13,7 @@ from src.bootstrap.ioc.providers.infra.exporter import ExporterProvider
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxOutboxProvider
 from src.bootstrap.ioc.providers.infra.metrics import MetricsProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
+from src.bootstrap.ioc.providers.infra.sender import SignalSenderProvider
 from src.bootstrap.ioc.providers.infra.taskiq import TaskiqProvider
 from src.bootstrap.ioc.providers.infra.transactional_manager import (
     TransactionalManagerProvider,
@@ -39,6 +40,8 @@ def create_container(
             *overrides,
         )
 
+    writers = (SignalSenderProvider(),) if process == "commands" else ()
+
     return make_async_container(
         ConfigProvider(config),
         TaskiqProvider(),
@@ -53,5 +56,6 @@ def create_container(
         EventStoreProvider(),
         ReadersProvider(),
         InboxOutboxProvider(),
+        *writers,
         *overrides,
     )

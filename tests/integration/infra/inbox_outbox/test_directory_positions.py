@@ -13,12 +13,14 @@ from src.application.ports.readers.directory_position.reader import (
 )
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -599,7 +601,12 @@ async def test_late_join_rollback_leaves_position_open_for_retry(
         raise RuntimeError("interrupted")
 
     processor = InboxProcessor(
-        inbox, manager, fail, subscription=InboxSubscription.COMMAND
+        inbox,
+        manager,
+        fail,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=InboxSubscription.COMMAND,
     )
     with pytest.raises(RuntimeError, match="interrupted"):
         await processor.process_next()

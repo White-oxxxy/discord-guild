@@ -71,7 +71,9 @@ async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
         assert {row.event_id for row in revisions} <= ids
 
 
+@pytest.mark.parametrize("recovery", [False, True])
 async def test_exhausted_retries_leave_message_pending(
+    recovery: bool,
     queue_request: AsyncContainer,
     config_path: Path,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -99,16 +101,25 @@ async def test_exhausted_retries_leave_message_pending(
         patch.setattr(inbox, "mark_as_processed", conflict)
 
         with pytest.raises(DBAPIError) as raised:
-            await processor.process_next()
+            if recovery:
+                await processor.process_with_recovery(delay_ms=2000)
+            else:
+                await processor.process_next()
 
     assert getattr(raised.value.orig, "sqlstate", None) == "40001"
     assert attempts == 2
 
     async with session.begin():
-        assert (
-            await session.scalar(select(InboxDeliveryModel.status))
-            == MessageStatus.PENDING
+        delivery = await session.scalar(
+            select(InboxDeliveryModel).where(
+                InboxDeliveryModel.subscription == InboxSubscription.COMMAND
+            )
         )
+        assert delivery is not None
+        assert delivery.status == MessageStatus.PENDING
+        assert delivery.failure_count == 0
+        assert delivery.next_attempt_at is None
+        assert delivery.last_error_code is None
         assert await session.scalar(select(OutboxMessageModel.id)) is None
         journal = await queue_request.get(MemberHistoryReader)
         assert await journal.latest_position(member_observed.guild_id) == 0

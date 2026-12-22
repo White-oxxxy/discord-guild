@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.ports.transactional_manager import TransactionalManager
 from src.bootstrap.ioc.container import create_container
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.factories.member import MemberEventFactory
@@ -27,6 +28,7 @@ from src.infra.adapters.inbox_outbox.exception.outbox import (
     OutboxMessageNotFoundException,
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -282,7 +284,14 @@ async def test_inbox_event_store_outbox_atomicity(
         raise RuntimeError("try again")
 
     with pytest.raises(RuntimeError, match="try again"):
-        await InboxProcessor(inbox, manager, retry, subscription=COMMAND).process_next()
+        await InboxProcessor(
+            inbox,
+            manager,
+            retry,
+            await queue_request.get(InboxCandidateReader),
+            selector=(await queue_request.get(InboxSelectors)).command,
+            subscription=COMMAND,
+        ).process_next()
 
     async with manager.transaction():
         assert await store.find_stream(key) is None
@@ -292,7 +301,14 @@ async def test_inbox_event_store_outbox_atomicity(
             == MessageStatus.PENDING
         )
 
-    processor = InboxProcessor(inbox, manager, save, subscription=COMMAND)
+    processor = InboxProcessor(
+        inbox,
+        manager,
+        save,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=COMMAND,
+    )
 
     assert await processor.process_next() == MessageStatus.PROCESSED
     assert await processor.process_next() is None
@@ -375,7 +391,14 @@ async def test_rejection_discards_handler_changes(
         await outbox.add(member_snapshot)
         raise InboxMessageRejectedException(event_id=event.event_id)
 
-    processor = InboxProcessor(inbox, manager, reject, subscription=COMMAND)
+    processor = InboxProcessor(
+        inbox,
+        manager,
+        reject,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=COMMAND,
+    )
 
     assert await processor.process_next() == MessageStatus.FAILED
 

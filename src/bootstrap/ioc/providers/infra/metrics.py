@@ -1,8 +1,16 @@
 from collections.abc import AsyncIterator
 
 from dishka import Provider, Scope, provide
+from prometheus_client import CollectorRegistry
 
-from src.infra.adapters.metrics.factory import MetricsServer, MetricsServerFactory
+from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.metrics.factory import (
+    MetricsServer,
+    MetricsServerFactory,
+    start_metrics_server,
+)
+from src.infra.adapters.metrics.inbox import InboxMetrics, create_inbox_metrics
 from src.infra.exception import ConfigError
 
 
@@ -20,5 +28,24 @@ class MetricsProvider(Provider):
 
         try:
             yield server
+        finally:
+            await server.close()
+
+    @provide(scope=Scope.APP)
+    async def inbox_metrics(
+        self, settings: InboxSettings
+    ) -> AsyncIterator[dict[InboxSubscription, InboxMetrics]]:
+        if not settings.metrics_enabled:
+            yield {}
+            return
+
+        registry = CollectorRegistry()
+        metrics = create_inbox_metrics(registry)
+        server = start_metrics_server(
+            registry, settings.metrics_host, settings.metrics_port
+        )
+
+        try:
+            yield metrics
         finally:
             await server.close()

@@ -7,6 +7,11 @@ host = "cockroach"
 port = 26257
 database = "defaultdb"
 user = "root"
+pool_size = 4
+max_overflow = 0
+pool_timeout_seconds = 2
+connect_timeout_seconds = 5
+command_timeout_seconds = 10
 pool_pre_ping = true
 hide_parameters = true
 expire_on_commit = false
@@ -18,6 +23,31 @@ max_delay_ms = 200
 
 [scheduler]
 interval_seconds = 10
+
+[inbox]
+candidate_batch_size = 16
+candidate_ttl_ms = 1000
+max_candidate_rounds = 2
+max_consecutive_claims = 8
+max_candidate_batches = 8
+metrics_enabled = false
+metrics_host = "0.0.0.0"
+metrics_port = 9110
+idle_interval_ms = 500
+error_interval_ms = 2000
+query_timeout_delay_ms = 10000
+shutdown_timeout_seconds = 30
+
+[inbox.circuit_breaker]
+failure_threshold = 2
+initial_delay_seconds = 2
+max_delay_seconds = 4
+backoff_multiplier = 2
+jitter_ratio = 0.4
+
+[sender]
+interval_ms = 1000
+shutdown_timeout_seconds = 5
 
 [worker]
 batch_size = 100

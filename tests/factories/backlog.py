@@ -61,3 +61,33 @@ async def add_backlog_jobs(
                         delayed=delayed,
                     ),
                 )
+
+
+async def seed_delayed_inbox(engine: AsyncEngine, groups: int) -> None:
+    messages = text("""
+        INSERT INTO inbox_messages
+            (event_id, event_type, aggregate_id, aggregate_type, payload,
+             source_context, event_created_at)
+        SELECT CAST(lpad(CAST(n AS STRING), 32, '0') AS UUID),
+            'benchmark', CAST(n AS STRING), 'DiscordObservation', '{}',
+            'Collector', TIMESTAMPTZ '2020-01-01' + n * INTERVAL '1 second'
+        FROM generate_series(:first, :last) AS ids(n)
+    """)
+    deliveries = text("""
+        INSERT INTO inbox_deliveries
+            (id, subscription, event_id, source_context, aggregate_type,
+             queue_key, event_created_at, status, next_attempt_at)
+        SELECT gen_random_uuid(), 'command',
+            CAST(lpad(CAST(n AS STRING), 32, '0') AS UUID),
+            'Collector', 'DiscordObservation', CAST(1000 + n // 2 AS STRING),
+            TIMESTAMPTZ '2020-01-01' + n * INTERVAL '1 second', 'PENDING',
+            CASE WHEN n % 2 = 0 THEN now() + INTERVAL '1 day' END
+        FROM generate_series(:first, :last) AS ids(n)
+    """)
+
+    for offset in range(0, groups * 2, 5000):
+        batch = dict(first=offset, last=min(offset + 5000, groups * 2) - 1)
+
+        async with engine.begin() as connection:
+            await connection.execute(messages, batch)
+            await connection.execute(deliveries, batch)

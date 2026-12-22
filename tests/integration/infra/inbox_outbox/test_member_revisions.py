@@ -18,6 +18,7 @@ from src.application.command.member.revise_member_history.handler import (
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
 from src.bootstrap.ioc.container import create_container
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.member_evidence.base import MemberEvidenceAggregate
 from src.domain.event.member import (
@@ -48,6 +49,7 @@ from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
     DirectoryEventConvertor,
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import (
@@ -265,7 +267,12 @@ async def test_revision_rollback_after_partial_outbox_write(
         await revise.handle(command)
 
     processor = InboxProcessor(
-        inbox, manager, apply_review, subscription=InboxSubscription.COMMAND
+        inbox,
+        manager,
+        apply_review,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=InboxSubscription.COMMAND,
     )
 
     async def fail(events: tuple[BaseIntegrationEvent, ...]) -> None:

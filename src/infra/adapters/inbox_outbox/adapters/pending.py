@@ -1,22 +1,15 @@
-from sqlalchemy import ColumnElement, select, tuple_
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infra.adapters.inbox_outbox.message import MessageStatus
-from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 
 
-async def next_pending[T: (InboxDeliveryModel, OutboxMessageModel)](
+async def next_pending(
     session: AsyncSession,
-    model: type[T],
-    *filters: ColumnElement[bool],
-) -> T | None:
-    key = (
-        InboxDeliveryModel.queue_key
-        if model is InboxDeliveryModel
-        else OutboxMessageModel.aggregate_id
-    )
-
+    model: type[OutboxMessageModel],
+) -> OutboxMessageModel | None:
+    key = model.aggregate_id
     aggregate = (model.source_context, model.aggregate_type, key)
     candidates = (
         select(
@@ -26,7 +19,6 @@ async def next_pending[T: (InboxDeliveryModel, OutboxMessageModel)](
             key.label("partition_key"),
         )
         .where(
-            *filters,
             model.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
         )
         .order_by(model.event_created_at, model.id)
@@ -37,12 +29,12 @@ async def next_pending[T: (InboxDeliveryModel, OutboxMessageModel)](
         statement = (
             select(model)
             .where(
-                *filters,
                 model.id == candidate.id,
                 model.status == MessageStatus.PENDING,
             )
             .with_for_update(skip_locked=True)
         )
+
         message = await session.scalar(statement)
 
         if message is not None:

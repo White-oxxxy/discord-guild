@@ -1,0 +1,38 @@
+from dataclasses import dataclass, field
+
+from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class InboxCircuitBreakerSettings(CircuitBreakerSettings):
+    failure_threshold: int = 2
+    initial_delay_seconds: int = 2
+    max_delay_seconds: int = 4
+    jitter_ratio: float = 0.4
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class InboxSettings:
+    idle_interval_ms: int
+    error_interval_ms: int
+    shutdown_timeout_seconds: int
+    query_timeout_delay_ms: int = 10000
+    candidate_batch_size: int = 16
+    candidate_ttl_ms: int = 1000
+    max_candidate_rounds: int = 2
+    max_consecutive_claims: int = 8
+    max_candidate_batches: int = 8
+    metrics_enabled: bool = False
+    metrics_host: str = "127.0.0.1"
+    metrics_port: int = 9110
+    circuit_breaker: InboxCircuitBreakerSettings = field(
+        default_factory=InboxCircuitBreakerSettings,
+    )

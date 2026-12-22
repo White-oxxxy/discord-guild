@@ -1,7 +1,8 @@
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from uuid import UUID
 
+from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
@@ -10,6 +11,8 @@ from src.infra.adapters.message_broker.integration_events.base import (
 
 @dataclass
 class Inbox(ABC):
+    first_candidate: InboxCandidate | None = field(default=None, init=False)
+
     @abstractmethod
     async def add(
         self,
@@ -24,6 +27,28 @@ class Inbox(ABC):
         *,
         subscription: InboxSubscription,
     ) -> BaseIntegrationEvent | None: ...
+
+    @abstractmethod
+    async def try_first(
+        self,
+        *,
+        subscription: InboxSubscription,
+    ) -> BaseIntegrationEvent | InboxCandidate | None: ...
+
+    @abstractmethod
+    async def claim(self, candidate: InboxCandidate) -> BaseIntegrationEvent | None: ...
+
+    @property
+    @abstractmethod
+    def has_selection(self) -> bool: ...
+
+    @abstractmethod
+    def reset_selection(self) -> None: ...
+
+    @abstractmethod
+    async def defer_selected(
+        self, *, delay_ms: int, error_code: str, count_failure: bool = True
+    ) -> bool: ...
 
     @abstractmethod
     async def mark_as_processed(

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.application.ports.readers.member_role.reader import MemberRoleReader
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.member import (
@@ -29,6 +30,7 @@ from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.role import RoleDiscordIdValue
 from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -267,7 +269,12 @@ async def test_rollback_role_and_retry(
         raise RuntimeError("interrupted")
 
     processor = InboxProcessor(
-        inbox, manager, fail, subscription=InboxSubscription.COMMAND
+        inbox,
+        manager,
+        fail,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=InboxSubscription.COMMAND,
     )
 
     with pytest.raises(RuntimeError, match="interrupted"):
@@ -477,7 +484,12 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         raise RuntimeError("interrupted")
 
     processor = InboxProcessor(
-        inbox, manager, fail, subscription=InboxSubscription.COMMAND
+        inbox,
+        manager,
+        fail,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=InboxSubscription.COMMAND,
     )
 
     with pytest.raises(RuntimeError, match="interrupted"):

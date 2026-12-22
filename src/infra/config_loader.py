@@ -21,17 +21,21 @@ from adaptix.load_error import (
 )
 from adaptix.struct_trail import get_trail
 
+from src.infra.adapters.inbox_outbox.config_validator import InboxConfigValidator
+from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.config_validator import LoggingConfigValidator
 from src.infra.adapters.metrics.config_validator import MetricsConfigValidator
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
 from src.infra.adapters.taskiq.config_validator import (
     SchedulerConfigValidator,
+    SignalSenderConfigValidator,
     TaskiqKafkaConfigValidator,
     WorkerConfigValidator,
 )
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
+    SignalSenderSettings,
     TaskiqKafkaSettings,
     WorkerSettings,
 )
@@ -69,7 +73,9 @@ def _section[T](
 
 _retort = Retort(
     recipe=[
+        *_section(InboxSettings, InboxConfigValidator.validate),
         *_section(SchedulerSettings, SchedulerConfigValidator.validate),
+        *_section(SignalSenderSettings, SignalSenderConfigValidator.validate),
         *_section(WorkerSettings, WorkerConfigValidator.validate),
         *_section(LoggingConfig, LoggingConfigValidator.validate),
         *_section(ExporterSettings, MetricsConfigValidator.validate_exporter),

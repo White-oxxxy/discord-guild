@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.profile.base import DiscordProfileAggregate
 from src.domain.event.member import (
@@ -21,6 +22,7 @@ from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -75,7 +77,14 @@ async def _deliver(
     async with manager.transaction():
         await inbox.add(event, subscription=COMMAND)
 
-    processor = InboxProcessor(inbox, manager, handler.handle, subscription=COMMAND)
+    processor = InboxProcessor(
+        inbox,
+        manager,
+        handler.handle,
+        await request.get(InboxCandidateReader),
+        selector=(await request.get(InboxSelectors)).command,
+        subscription=COMMAND,
+    )
 
     assert await processor.process_next() == expected
 
@@ -361,7 +370,14 @@ async def test_rollback_both_streams_and_snapshots(
         raise RuntimeError("interrupted")
 
     with pytest.raises(RuntimeError, match="interrupted"):
-        await InboxProcessor(inbox, manager, fail, subscription=COMMAND).process_next()
+        await InboxProcessor(
+            inbox,
+            manager,
+            fail,
+            await queue_request.get(InboxCandidateReader),
+            selector=(await queue_request.get(InboxSelectors)).command,
+            subscription=COMMAND,
+        ).process_next()
 
     async with manager.transaction():
         assert await store.find_stream(MEMBER) is None
@@ -372,7 +388,14 @@ async def test_rollback_both_streams_and_snapshots(
             == MessageStatus.PENDING
         )
 
-    processor = InboxProcessor(inbox, manager, handler.handle, subscription=COMMAND)
+    processor = InboxProcessor(
+        inbox,
+        manager,
+        handler.handle,
+        await queue_request.get(InboxCandidateReader),
+        selector=(await queue_request.get(InboxSelectors)).command,
+        subscription=COMMAND,
+    )
 
     assert await processor.process_next() == MessageStatus.PROCESSED
 
