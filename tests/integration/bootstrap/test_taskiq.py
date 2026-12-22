@@ -1,6 +1,4 @@
 import asyncio
-import signal
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
@@ -26,6 +24,7 @@ from src.infra.db.models.member_reassessment import (
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.fixtures.kafka import configure_processes
 from tests.fixtures.metrics import read_metrics
+from tests.fixtures.taskiq import taskiq_processes
 
 
 @pytest.mark.parametrize("timeout", [False, True])
@@ -131,78 +130,29 @@ async def test_cli_processes(
     )
     session = await queue_request.get(AsyncSession)
     key = (reassessment.result_event_id, reassessment.trigger_event_id)
-    command = (sys.executable, "-m", "taskiq")
-    worker = await asyncio.create_subprocess_exec(
-        *command,
-        "worker",
-        "src.bootstrap.taskiq.worker:create_worker",
-        "--receiver",
-        "src.bootstrap.taskiq.receiver:ReviewReceiver",
-        "--workers",
-        "1",
-        "--max-async-tasks",
-        "1",
-        "--max-prefetch",
-        "0",
-    )
 
-    try:
-        async with asyncio.timeout(20):
+    async with taskiq_processes(unused_tcp_port) as (worker, scheduler):
+        async with asyncio.timeout(30):
             while True:
                 assert worker.returncode is None
+                assert scheduler.returncode is None
 
-                try:
-                    report = await asyncio.to_thread(read_metrics, unused_tcp_port)
-                    break
-                except ConnectionRefusedError:
-                    await asyncio.sleep(0.1)
+                async with session.begin():
+                    job = await session.get(
+                        MemberReassessmentJobModel, key, populate_existing=True
+                    )
+                    assert job is not None
 
-        assert (
-            'discord_guild_review_signals_received_total{queue="reassessment"} 0.0'
-            in report
-        )
+                    if job.status is ReassessmentJobStatus.COMPLETED:
+                        assert job.attempts == 1
+                        report = await asyncio.to_thread(read_metrics, unused_tcp_port)
+                        if (
+                            'discord_guild_review_outcomes_total{queue="reassessment",status="completed"} 1.0'
+                            in report
+                        ):
+                            break
 
-        scheduler = await asyncio.create_subprocess_exec(
-            *command, "scheduler", "src.bootstrap.taskiq.scheduler:create_scheduler"
-        )
-
-        try:
-            async with asyncio.timeout(30):
-                while True:
-                    assert worker.returncode is None
-                    assert scheduler.returncode is None
-
-                    async with session.begin():
-                        job = await session.get(
-                            MemberReassessmentJobModel, key, populate_existing=True
-                        )
-                        assert job is not None
-
-                        if job.status is ReassessmentJobStatus.COMPLETED:
-                            assert job.attempts == 1
-                            report = await asyncio.to_thread(
-                                read_metrics, unused_tcp_port
-                            )
-                            if (
-                                'discord_guild_review_outcomes_total{queue="reassessment",status="completed"} 1.0'
-                                in report
-                            ):
-                                break
-
-                    await asyncio.sleep(0.25)
-
-        finally:
-            if scheduler.returncode is None:
-                scheduler.send_signal(signal.SIGINT)
-            await asyncio.wait_for(scheduler.wait(), 15)
-
-    finally:
-        if worker.returncode is None:
-            worker.terminate()
-        await asyncio.wait_for(worker.wait(), 15)
-
-    assert worker.returncode == 0
-    assert scheduler.returncode == 0
+                await asyncio.sleep(0.25)
 
     with pytest.raises(ConnectionRefusedError):
         await asyncio.to_thread(read_metrics, unused_tcp_port)
