@@ -8,6 +8,15 @@ from src.infra.adapters.circuit_breaker.state import CircuitState
 
 
 @dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class CircuitBreakerSkipped:
+    retry_after_seconds: float
+
+
+@dataclass(
     slots=True,
     kw_only=True,
     eq=False,
@@ -35,13 +44,19 @@ class CircuitBreaker:
     def probes(self) -> int:
         return self._probes
 
-    async def run[T](self, operation: Callable[[], Awaitable[T]]) -> T | None:
+    async def run[T](
+        self, operation: Callable[[], Awaitable[T]]
+    ) -> T | CircuitBreakerSkipped:
         if self._state is CircuitState.HALF_OPEN:
-            return None
+            return CircuitBreakerSkipped(
+                retry_after_seconds=self.settings.initial_delay_seconds,
+            )
 
         if self._state is CircuitState.OPEN:
-            if monotonic() < self._retry_at:
-                return None
+            remaining = self._retry_at - monotonic()
+
+            if remaining > 0:
+                return CircuitBreakerSkipped(retry_after_seconds=remaining)
 
             self._state = CircuitState.HALF_OPEN
             self._probes += 1
@@ -70,6 +85,7 @@ class CircuitBreaker:
 
         finally:
             if generation == self._generation and self._state is CircuitState.HALF_OPEN:
+                self._retry_at = monotonic() + self.settings.initial_delay_seconds
                 self._state = CircuitState.OPEN
 
     def _open(self) -> None:

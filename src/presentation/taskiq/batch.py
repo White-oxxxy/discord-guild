@@ -6,7 +6,10 @@ from time import monotonic, time
 
 from dishka import AsyncContainer
 
-from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
+from src.infra.adapters.circuit_breaker.breaker import (
+    CircuitBreaker,
+    CircuitBreakerSkipped,
+)
 from src.infra.adapters.event_store.metrics import ReviewMetrics
 from src.infra.adapters.event_store.processor import MemberReviewProcessor
 from src.infra.adapters.log.constants import LogType
@@ -70,7 +73,7 @@ class ReviewBatch:
 
                 processed = await self._breaker.run(lambda: self._poll(handler))
 
-                if processed is None:
+                if isinstance(processed, CircuitBreakerSkipped):
                     metrics.signals_skipped["circuit_open"] += 1
                     return
 

@@ -4,7 +4,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
+from src.infra.adapters.circuit_breaker.breaker import (
+    CircuitBreaker,
+    CircuitBreakerSkipped,
+)
 from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
 from src.infra.adapters.circuit_breaker.state import CircuitState
 from src.infra.adapters.taskiq.settings import WorkerSettings
@@ -69,7 +72,9 @@ async def test_backoff_and_recovery(breaker: CircuitBreaker) -> None:
 
         for deadline in (6, 15, 23):
             clock.return_value = deadline - 0.1
-            assert await breaker.run(operation) is None
+            skipped = await breaker.run(operation)
+            assert isinstance(skipped, CircuitBreakerSkipped)
+            assert skipped.retry_after_seconds == pytest.approx(0.1)
             assert operation.await_count == 1
 
             clock.return_value = deadline
@@ -106,7 +111,11 @@ async def test_probe_released_after_interruption(
         with pytest.raises(type(error)):
             await breaker.run(AsyncMock(side_effect=error))
 
-        assert await breaker.run(AsyncMock(return_value=True))
+        assert await breaker.run(AsyncMock()) == CircuitBreakerSkipped(
+            retry_after_seconds=5
+        )
+        clock.return_value = 15
+        assert await breaker.run(AsyncMock(return_value=None)) is None
         assert breaker.state is CircuitState.CLOSED
 
 
@@ -138,7 +147,7 @@ async def test_single_probe_and_stale_success(breaker: CircuitBreaker) -> None:
         assert breaker.state is CircuitState.HALF_OPEN
 
         other = AsyncMock()
-        assert await breaker.run(other) is None
+        assert await breaker.run(other) == CircuitBreakerSkipped(retry_after_seconds=5)
         other.assert_not_awaited()
         assert breaker.probes == 1
 

@@ -5,7 +5,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
-from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
+from src.infra.adapters.circuit_breaker.breaker import (
+    CircuitBreaker,
+    CircuitBreakerSkipped,
+)
 from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
 from src.infra.adapters.circuit_breaker.state import CircuitState
 from src.infra.db.availability import is_database_unavailable
@@ -35,7 +38,7 @@ async def test_disconnect_and_probe(migration_engine: AsyncEngine) -> None:
             await breaker.run(poll)
 
         assert breaker.state is CircuitState.OPEN
-        assert await breaker.run(poll) is None
+        assert isinstance(await breaker.run(poll), CircuitBreakerSkipped)
         assert calls == 1
 
         clock.return_value = settings.initial_delay_seconds
