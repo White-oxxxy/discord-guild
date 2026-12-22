@@ -6,6 +6,7 @@ from src.infra.adapters.circuit_breaker.config_validator import (
 )
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
+    SignalSenderSettings,
     TaskiqKafkaSettings,
     WorkerSettings,
 )
@@ -84,3 +85,13 @@ class WorkerConfigValidator:
             raise ConfigError("Invalid worker.shutdown_timeout_seconds")
 
         CircuitBreakerConfigValidator.validate(settings.circuit_breaker)
+
+
+class SignalSenderConfigValidator:
+    @staticmethod
+    def validate(settings: SignalSenderSettings) -> None:
+        if settings.interval_ms < 1:
+            raise ConfigError("Invalid sender.interval_ms")
+
+        if settings.shutdown_timeout_seconds < 1:
+            raise ConfigError("Invalid sender.shutdown_timeout_seconds")

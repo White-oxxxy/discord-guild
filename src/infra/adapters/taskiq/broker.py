@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncGenerator
 from contextlib import AsyncExitStack
 from ssl import SSLContext
@@ -5,6 +6,7 @@ from typing import TypedDict, override
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
 from aiokafka.admin import AIOKafkaAdminClient
+from aiokafka.errors import ProducerClosed
 from taskiq import AsyncBroker, BrokerMessage
 
 from src.infra.adapters.taskiq.exception import (
@@ -80,11 +82,28 @@ class TaskiqKafkaBroker(AsyncBroker):
                     acks=settings.acks,
                     enable_idempotence=settings.enable_idempotence,
                 )
-                stack.push_async_callback(producer.stop)
+                stack.push_async_callback(self._stop_producer, producer)
                 await producer.start()
                 self._producer = producer
 
             self._resources = stack.pop_all()
+
+    @staticmethod
+    async def _stop_producer(producer: AIOKafkaProducer) -> None:
+        try:
+            await producer.stop()
+
+        except asyncio.CancelledError:
+            try:
+                producer._message_accumulator.fail_all(ProducerClosed())
+
+                async with asyncio.timeout(0.5):
+                    await producer._sender.close()
+
+            finally:
+                await producer.client.close()
+
+            raise
 
     @override
     async def shutdown(self) -> None:

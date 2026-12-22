@@ -45,3 +45,13 @@ class WorkerSettings:
     circuit_breaker: CircuitBreakerSettings = field(
         default_factory=CircuitBreakerSettings
     )
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class SignalSenderSettings:
+    interval_ms: int
+    shutdown_timeout_seconds: int
