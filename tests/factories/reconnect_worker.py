@@ -1,0 +1,82 @@
+import asyncio
+import logging
+import signal
+import sys
+from contextlib import nullcontext
+from dataclasses import replace
+from pathlib import Path
+from time import monotonic
+from unittest.mock import patch
+
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncEngine
+
+from src.bootstrap.commands import InboxRunner
+from src.bootstrap.config import load_process_config
+from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.message import MessageStatus
+from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
+from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.config_loader import load_config
+from src.infra.db.settings import CockroachSettings
+
+
+async def run(path: Path, *, mode: str) -> None:
+    logging.disable(logging.CRITICAL)
+    config = load_process_config("commands", "config/config.toml")
+    target = load_config(CockroachSettings, "cockroach")
+    assert config.cockroach is not None
+    database = replace(
+        config.cockroach,
+        host=target.host,
+        port=target.port,
+        database=target.database,
+        user=target.user,
+        password=target.password,
+    )
+    stop = asyncio.Event()
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stop.set)
+
+    assert config.inbox is not None
+    inbox = config.inbox
+
+    if mode == "breaker":
+        inbox = replace(
+            inbox,
+            circuit_breaker=replace(
+                inbox.circuit_breaker, initial_delay_seconds=3, max_delay_seconds=8
+            ),
+        )
+
+    async def fixed(
+        handler: ResilientInboxProcessor[InboxProcessor], *, delay_ms: int
+    ) -> MessageStatus | None:
+        return await handler._processor.process_with_recovery(delay_ms=delay_ms)
+
+    guard = (
+        patch.object(ResilientInboxProcessor, "process_next", fixed)
+        if mode == "fixed"
+        else nullcontext()
+    )
+
+    with guard, path.open("w", buffering=1) as trace:
+        async with create_container(
+            config=replace(config, cockroach=database, inbox=inbox)
+        ) as app:
+            engine = await app.get(AsyncEngine)
+
+            @event.listens_for(type(engine.sync_engine.dialect), "do_connect")
+            def attempt(*args: object) -> None:
+                print("attempt", monotonic(), file=trace)
+
+            @event.listens_for(engine.sync_engine, "connect")
+            def connected(*args: object) -> None:
+                print("connected", monotonic(), file=trace)
+
+            runner = InboxRunner(app=app, settings=await app.get(InboxSettings))
+            await runner.run(stop)
+
+
+if __name__ == "__main__":
+    asyncio.run(run(Path(sys.argv[1]), mode=sys.argv[2]))

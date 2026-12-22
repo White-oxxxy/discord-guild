@@ -1,0 +1,219 @@
+import asyncio
+import os
+from dataclasses import replace
+from time import perf_counter
+from uuid import UUID
+
+import pytest
+from asyncpg import Connection, ConnectionDoesNotExistError
+from dishka import AsyncContainer
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from src.bootstrap.commands import InboxRunner
+from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
+from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildMemberObservedIntegrationEvent,
+)
+from src.infra.db.factory import CockroachEngineFactory
+from src.infra.db.models.event_store import DomainEventModel
+from src.infra.db.models.inbox import InboxDeliveryModel
+from src.infra.db.models.outbox import OutboxMessageModel
+from src.infra.db.settings import CockroachSettings
+from tests.factories.observations import member_update
+from tests.fixtures.sql_cluster import SqlCluster, stop_gateway
+from tests.ioc.database import engine_provider, inbox_settings
+
+pytestmark = [
+    pytest.mark.migrated_queue,
+    pytest.mark.skipif(
+        os.getenv("GUILD_SQL_GATEWAY_TEST") != "1",
+        reason="Run with just load-sql-gateway",
+    ),
+]
+
+
+@pytest.fixture
+def cockroach_url(sql_cluster: SqlCluster) -> str:
+    return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
+
+
+@pytest.mark.parametrize("committed", [False, True])
+async def test_gateway_loss_at_commit(
+    committed: bool,
+    sql_cluster: SqlCluster,
+    migration_engine: AsyncEngine,
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    events = []
+    item = member_observed
+
+    async with session.begin():
+        for i in range(24):
+            item = replace(
+                member_update(item),
+                action="add",
+                user_id=str(10000 + i),
+                guild_id=str(20000 + i),
+                roles=member_observed.roles,
+                discord_profile=member_observed.discord_profile,
+                member_profile=member_observed.member_profile,
+            )
+            events.append(item)
+            await inbox.add(item, subscription=InboxSubscription.COMMAND)
+
+    async with asyncio.timeout(90):
+        while True:
+            async with session.begin():
+                under_replicated = await session.scalar(
+                    text(
+                        "SELECT count(*) FROM crdb_internal.ranges_no_leases "
+                        "WHERE array_length(replicas, 1) < 3"
+                    )
+                )
+
+            if under_replicated == 0:
+                break
+
+            await asyncio.sleep(1)
+
+    settings = CockroachSettings(
+        host="127.0.0.1",
+        database=str(migration_engine.url.database),
+        user="root",
+        port=sql_cluster.port,
+    )
+    engine = CockroachEngineFactory(_settings=settings).create()
+    target = events[9]
+    gateway = ""
+    interrupted = asyncio.Event()
+    checked = asyncio.Event()
+    stop = asyncio.Event()
+    attempts = 0
+    mark = SQLAlchemyInboxAdapter.mark_as_processed
+    execute = Connection.execute
+    selected: object | None = None
+
+    async def disconnect() -> None:
+        await asyncio.to_thread(stop_gateway, sql_cluster, gateway)
+        interrupted.set()
+        await checked.wait()
+
+    async def lose_response(
+        connection: Connection, query: str, *args: object, timeout: float | None = None
+    ) -> str:
+        result = await execute(connection, query, *args, timeout=timeout)
+
+        if connection is selected and query == "COMMIT;":
+            await disconnect()
+            raise ConnectionDoesNotExistError(
+                "connection was closed in the middle of operation"
+            )
+
+        return result
+
+    async def interrupt(
+        self: SQLAlchemyInboxAdapter, event_id: UUID, *, subscription: InboxSubscription
+    ) -> None:
+        nonlocal attempts, selected, gateway
+        await mark(self, event_id, subscription=subscription)
+
+        if event_id == target.event_id:
+            attempts += 1
+
+            if attempts != 1:
+                return
+
+            gateway = str(
+                await self._session.scalar(
+                    text(
+                        "SELECT split_part(address, ':', 1) FROM crdb_internal.gossip_nodes "
+                        "WHERE node_id = crdb_internal.node_id()"
+                    )
+                )
+            )
+
+            if committed:
+                connection = await self._session.connection()
+                selected = (await connection.get_raw_connection()).driver_connection
+            else:
+                await disconnect()
+
+    if committed:
+        monkeypatch.setattr(Connection, "execute", lose_response)
+
+    monkeypatch.setattr(SQLAlchemyInboxAdapter, "mark_as_processed", interrupt)
+
+    row = InboxDeliveryModel
+
+    async def completed() -> set[UUID]:
+        async with session.begin():
+            return set(
+                await session.scalars(
+                    select(row.event_id).where(row.status == MessageStatus.PROCESSED)
+                )
+            )
+
+    try:
+        async with (
+            asyncio.timeout(120),
+            create_container(engine_provider(engine)) as app,
+            asyncio.TaskGroup() as tasks,
+        ):
+            runner = InboxRunner(app=app, settings=inbox_settings())
+            tasks.create_task(runner.run(stop))
+            await interrupted.wait()
+            await migration_engine.dispose()
+            count = 10 if committed else 9
+            assert await completed() == {item.event_id for item in events[:count]}
+
+            async with session.begin():
+                status = await session.scalar(
+                    select(row.status).where(row.event_id == target.event_id)
+                )
+                assert status == (
+                    MessageStatus.PROCESSED if committed else MessageStatus.PENDING
+                )
+
+                saved = await session.scalar(
+                    select(DomainEventModel.event_id).where(
+                        DomainEventModel.observation_id == target.observation_id
+                    )
+                )
+                assert (saved is not None) == committed
+                assert (
+                    await session.scalar(select(func.count(OutboxMessageModel.id)))
+                    == 5 * count
+                )
+
+            start = perf_counter()
+            checked.set()
+
+            while len(await completed()) < len(events):
+                await asyncio.sleep(0.1)
+
+            stop.set()
+    finally:
+        await engine.dispose()
+
+    assert attempts == (1 if committed else 2)
+    assert await completed() == {item.event_id for item in events}
+
+    async with session.begin():
+        assert await session.scalar(select(func.sum(row.failure_count))) == 0
+        observations = await session.scalars(select(DomainEventModel.observation_id))
+        assert set(observations) == {item.observation_id for item in events}
+        assert await session.scalar(
+            select(func.count(OutboxMessageModel.id))
+        ) == 5 * len(events)
+
+    print(
+        f"gateway={gateway} committed={committed} deliveries={len(events)} attempts={attempts} drain_s={perf_counter() - start:.2f}"
+    )

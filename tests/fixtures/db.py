@@ -76,6 +76,8 @@ async def _temporary_database(cockroach_url: str, name: str) -> AsyncIterator[No
 
             yield
         finally:
+            await admin.dispose()
+
             async with admin.begin() as connection:
                 await connection.exec_driver_sql(f"DROP DATABASE {name} CASCADE")
     finally:

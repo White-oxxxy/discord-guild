@@ -1,0 +1,75 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/compose-spec/compose-spec/main/schema/compose-spec.json
+
+name: discord-guild-cluster
+
+x-node: &node
+  profiles: [cluster]
+  image: cockroachdb/cockroach:${COCKROACH_VERSION:-v25.4.3}
+  entrypoint: ["/bin/sh", "-ec"]
+  command:
+    - >-
+      exec cockroach start --insecure --advertise-addr=$$HOSTNAME
+      --join=crdb-1,crdb-2,crdb-3
+      --cache=${COCKROACH_CACHE:-96MiB}
+      --max-sql-memory=${COCKROACH_SQL_MEMORY:-256MiB}
+  healthcheck:
+    test: ["CMD", "cockroach", "sql", "--insecure", "-e", "SELECT 1"]
+    interval: 3s
+    timeout: 5s
+    retries: 30
+
+services:
+  crdb-1:
+    <<: *node
+    hostname: crdb-1
+    volumes:
+      - data-1:/cockroach/cockroach-data
+
+  crdb-2:
+    <<: *node
+    hostname: crdb-2
+    volumes:
+      - data-2:/cockroach/cockroach-data
+
+  crdb-3:
+    <<: *node
+    hostname: crdb-3
+    volumes:
+      - data-3:/cockroach/cockroach-data
+
+  init:
+    profiles: [cluster]
+    image: cockroachdb/cockroach:${COCKROACH_VERSION:-v25.4.3}
+    depends_on: [crdb-1, crdb-2, crdb-3]
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if output=$$(cockroach init --insecure --host=crdb-1:26257 2>&1); then
+          echo "$$output"
+        else
+          cockroach sql --insecure --host=crdb-1:26257 -e 'SELECT 1' || {
+            echo "$$output" >&2
+            exit 1
+          }
+        fi
+
+  haproxy:
+    profiles: [cluster]
+    image: haproxy:${HAPROXY_VERSION:-3.2-alpine}
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    volumes:
+      - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
+    ports:
+      - "127.0.0.1:${COCKROACH_PORT:-26258}:26257"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/ready"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  data-1:
+  data-2:
+  data-3:
