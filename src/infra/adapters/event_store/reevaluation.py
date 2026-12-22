@@ -20,6 +20,7 @@ from src.domain.event.member_evidence import (
     MemberPresenceConfirmedDomainEvent,
 )
 from src.domain.event.member_reconciliation import MemberReassessmentOpenedDomainEvent
+from src.infra.adapters.event_store.notifications import insert_jobs
 from src.infra.db.models.member_reassessment import MemberReevaluationJobModel
 from src.infra.db.models.member_reconciliation import MemberOpenReconciliationModel
 
@@ -108,4 +109,5 @@ class MemberReevaluationQueue:
                     index_elements=[job.opening_event_id, job.trigger_event_id]
                 )
             )
-            await self._session.execute(statement)
+
+            await insert_jobs(self._session, statement, "reevaluation")

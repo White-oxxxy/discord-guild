@@ -11,6 +11,7 @@ from src.domain.event.member import (
     MembershipRetractedDomainEvent,
 )
 from src.domain.event.member_evidence import MemberEvidenceInvalidatedDomainEvent
+from src.infra.adapters.event_store.notifications import insert_jobs
 from src.infra.db.models.member_reassessment import MemberReassessmentJobModel
 from src.infra.db.models.member_reconciliation import (
     MemberReconciliationDependencyModel,
@@ -74,4 +75,5 @@ class MemberReassessmentQueue:
                     index_elements=[job.result_event_id, job.trigger_event_id]
                 )
             )
-            await self._session.execute(statement)
+
+            await insert_jobs(self._session, statement, "reassessment")
