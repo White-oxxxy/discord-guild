@@ -24,9 +24,11 @@ from tests.fixtures.member_recovery import MemberRecoveryTrace
 
 def isolated_events(
     first: GuildMemberObservedIntegrationEvent,
+    *,
+    guilds: int = 3,
 ) -> list[GuildMemberObservedIntegrationEvent]:
     events = [first]
-    for index in range(3):
+    for index in range(guilds):
         if index:
             events.append(
                 replace(

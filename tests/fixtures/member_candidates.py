@@ -7,11 +7,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidatePage
+from src.infra.adapters.inbox_outbox.message import MessageStatus
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.fixtures.member_recovery import MemberRecoveryTrace
 
-type CandidateSearch = Literal["default", "direct", "known", "page", "snapshot"]
+type CandidateSearch = Literal[
+    "default",
+    "direct",
+    "known",
+    "page",
+    "snapshot",
+    "once",
+    "refill",
+    "paged",
+    "expired",
+]
 
 
 async def read_candidates(
@@ -29,14 +40,15 @@ async def read_candidates(
             return await selector.read(reader, blocked=None)
 
 
-async def _available(
-    app: AsyncContainer, page: InboxCandidatePage
+async def available_candidates(
+    app: AsyncContainer, page: InboxCandidatePage, *, pending_only: bool = False
 ) -> InboxCandidatePage:
     row = InboxDeliveryModel
     identities = [position[1] for position, _ in page.heads]
-    statement = (
-        select(row.id).where(row.id.in_(identities)).with_for_update(skip_locked=True)
-    )
+    statement = select(row.id).where(row.id.in_(identities))
+    if pending_only:
+        statement = statement.where(row.status == MessageStatus.PENDING)
+    statement = statement.with_for_update(skip_locked=True)
 
     async with app() as request:
         session = await request.get(AsyncSession)
@@ -65,7 +77,7 @@ async def prepare_candidates(
         page = await read_candidates(app, historical=search == "snapshot")
         trace.record("page")
         if search == "snapshot":
-            page = await _available(app, page)
+            page = await available_candidates(app, page)
             trace.record("probe")
     else:
         return

@@ -38,6 +38,7 @@ from tests.fixtures.member_candidates import (
 )
 from tests.fixtures.member_isolation import MemberIsolationTrace, isolated_events
 from tests.fixtures.member_recovery import MemberRecoveryTrace
+from tests.fixtures.member_refill import count_queries, install_refill
 from tests.fixtures.sql_cluster import SqlCluster
 from tests.fixtures.sql_outage import delayed_sql_responses, unavailable_sql_port
 from tests.ioc.database import engine_provider, inbox_settings
@@ -114,6 +115,12 @@ async def _verify_history(
 
 
 def _scenarios() -> list[tuple[str, str]]:
+    if os.getenv("GUILD_CRDB_REFILL") == "1":
+        return [
+            ("written", mode)
+            for mode in ("once", "refill", "paged", "expired", "refill")
+        ]
+
     if os.getenv("GUILD_CRDB_CANDIDATES") == "1":
         return [
             ("written", mode)
@@ -163,9 +170,10 @@ async def test_member_gateway(
 ) -> None:
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
+    late = search in ("once", "refill", "paged", "expired")
     isolation = None
     if search != "default" or os.getenv("GUILD_CRDB_ISOLATION") == "1":
-        events = isolated_events(member_observed)
+        events = isolated_events(member_observed, guilds=4 if late else 3)
         isolation = MemberIsolationTrace()
         isolation.install(monkeypatch, events, fault)
     else:
@@ -181,7 +189,7 @@ async def test_member_gateway(
             )
 
     async with session.begin():
-        for item in events:
+        for item in events[:-2] if late else events:
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
     if search != "default":
@@ -251,7 +259,7 @@ async def test_member_gateway(
                 if isolation is not None:
                     isolation.start()
                     if fault == "written":
-                        await asyncio.sleep(4)
+                        await asyncio.sleep(6 if late else 4)
                         isolation.trace.record("released")
                 outcome = await execute(connection, query, *args, timeout=timeout)
                 return outcome
@@ -302,10 +310,19 @@ async def test_member_gateway(
                 if isolation is not None and index:
                     await isolation.ready.wait()
                     isolation.trace.record(f"runner_{index}")
-                    if search != "default":
+                    if late:
+                        count_queries(engine, isolation.trace)
+                    if search == "once":
+                        await prepare_candidates(app, "snapshot", isolation.trace, None)
+                    elif late:
+                        await install_refill(app, search, isolation.trace, monkeypatch)
+                    elif search != "default":
                         await prepare_candidates(app, search, isolation.trace, known)
 
-                await InboxRunner(app=app, settings=inbox_settings()).run(stop)
+                settings_runner = inbox_settings()
+                if late:
+                    settings_runner = replace(settings_runner, idle_interval_ms=500)
+                await InboxRunner(app=app, settings=settings_runner).run(stop)
         finally:
             await engine.dispose()
 
@@ -323,6 +340,15 @@ async def test_member_gateway(
     async with asyncio.timeout(120), asyncio.TaskGroup() as group:
         for index in range(workers):
             group.create_task(run(index))
+        if late and isolation is not None:
+            while not {"12_update", "13_update"} <= isolation.trace.milestones.keys():
+                await asyncio.sleep(0.01)
+
+            async with session.begin():
+                for item in events[-2:]:
+                    await inbox.add(item, subscription=InboxSubscription.COMMAND)
+            isolation.trace.record("insert_d")
+
         await finished.wait()
         assert outcome
         await migration_engine.dispose()
@@ -351,6 +377,25 @@ async def test_member_gateway(
         if search != "default":
             times = isolation.trace.milestones
             assert times["runner_1"] < times["released"]
+            if late:
+                assert (
+                    max(times["12_update"], times["13_update"])
+                    < times["insert_d"]
+                    < times["released"]
+                )
+                if search != "once":
+                    assert (
+                        times["insert_d"]
+                        < times["14_add"]
+                        < times["14_update"]
+                        < times["released"]
+                    )
+                    assert isolation.trace.samples["refill_errors"] == 0
+                    assert isolation.trace.samples["idle"] >= 2
+                    assert isolation.trace.samples["resumed"] > 0
+                    assert isolation.trace.samples["early_poll"] == 0
+                    if search == "paged":
+                        assert isolation.trace.samples["skips"] > 0
             if search == "known":
                 assert times["12_add"] < times["released"]
                 assert times["13_add"] < times["released"]
