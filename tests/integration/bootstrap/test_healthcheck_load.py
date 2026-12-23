@@ -178,7 +178,7 @@ async def _routes(cluster: SqlCluster) -> set[str]:
 
 
 def _wait_for_gateway(cluster: SqlCluster, state: str, previous: str) -> None:
-    for _ in range(40):
+    for _ in range(80):
         logs = _compose(cluster.project, "logs", "--no-color", "haproxy")
         if f"Server cockroach/crdb-3 is {state}" in logs[len(previous) :]:
             return
@@ -188,6 +188,10 @@ def _wait_for_gateway(cluster: SqlCluster, state: str, previous: str) -> None:
 
 
 def test_sql_port_outage(sql_cluster: SqlCluster) -> None:
+    _check_reset(sql_cluster)
+
+
+def _check_reset(sql_cluster: SqlCluster) -> None:
     project = sql_cluster.project
     all_nodes = {"crdb-1", "crdb-2", "crdb-3"}
     assert asyncio.run(_routes(sql_cluster)) == all_nodes
@@ -239,6 +243,12 @@ async def _probe(
 
 @pytest.mark.parametrize("mode", ["drop", "stall"])
 async def test_silent_sql_outage(
+    sql_cluster: SqlCluster, mode: Literal["drop", "stall"]
+) -> None:
+    await _check_silent_outage(sql_cluster, mode)
+
+
+async def _check_silent_outage(
     sql_cluster: SqlCluster, mode: Literal["drop", "stall"]
 ) -> None:
     project = sql_cluster.project
@@ -351,3 +361,31 @@ def test_probe_cost(sql_cluster: SqlCluster, tmp_path: Path) -> None:
         select_probe(sql_cluster, tmp_path, mode)
         assert asyncio.run(_routes(sql_cluster)) == {"crdb-1", "crdb-2", "crdb-3"}
         measure_probe(sql_cluster, mode)
+
+
+@pytest.mark.skipif(
+    os.getenv("GUILD_CRDB_INTERVALS") != "1",
+    reason="Run with just load-crdb-intervals",
+)
+def test_probe_intervals(sql_cluster: SqlCluster, tmp_path: Path) -> None:
+    for interval in (1, 2, 3, 5):
+        select_probe(sql_cluster, tmp_path, "combined", interval=interval)
+        deadline = monotonic() + 30
+        while asyncio.run(_routes(sql_cluster)) != {"crdb-1", "crdb-2", "crdb-3"}:
+            assert monotonic() < deadline
+            sleep(0.25)
+
+        measure_probe(sql_cluster, f"combined-{interval}s")
+
+        for delay in (0, interval / 3, 2 * interval / 3):
+            print(
+                f"phase=sql_interval interval={interval} delay={delay:.3f}", flush=True
+            )
+            sleep(delay)
+            _check_reset(sql_cluster)
+
+            sleep(delay)
+            asyncio.run(_check_silent_outage(sql_cluster, "drop"))
+
+            sleep(delay)
+            asyncio.run(_check_silent_outage(sql_cluster, "stall"))

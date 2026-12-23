@@ -8,7 +8,9 @@ from tests.fixtures.node_memory import container_group, node_pids, process_group
 from tests.fixtures.sql_cluster import SqlCluster, _compose
 
 
-def select_probe(cluster: SqlCluster, directory: Path, mode: str) -> None:
+def select_probe(
+    cluster: SqlCluster, directory: Path, mode: str, *, interval: int | None = None
+) -> None:
     config = Path("docker_compose/haproxy/haproxy.cfg").read_text()
     start = config.index("    option tcp-check")
     end = config.index("    default-server", start)
@@ -20,6 +22,16 @@ def select_probe(cluster: SqlCluster, directory: Path, mode: str) -> None:
         config = config[: config.index("    tcp-check send-binary")] + config[end:]
     else:
         assert mode == "combined"
+
+    if interval is not None:
+        assert mode == "combined" and interval in (1, 2, 3, 5)
+        baseline = "default-server check inter 1s fall 2 rise 2"
+        assert config.count(baseline) == 1
+        config = config.replace(
+            baseline,
+            f"default-server check inter {interval}s fastinter 1s downinter 1s fall 2 rise 2",
+        )
+        mode = f"{mode}-{interval}s"
 
     target = directory / f"{mode}.cfg"
     target.write_text(config)
