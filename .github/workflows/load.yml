@@ -24,6 +24,7 @@ on:
           - load-crdb-indexes
           - load-crdb-candidates
           - load-crdb-refill
+          - load-crdb-groups
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
