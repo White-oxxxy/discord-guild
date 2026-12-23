@@ -174,6 +174,8 @@ async def test_member_gateway(
     isolation = None
     if search != "default" or os.getenv("GUILD_CRDB_ISOLATION") == "1":
         events = isolated_events(member_observed, guilds=4 if late else 3)
+        if search == "paged":
+            events[-2:] = [replace(item, guild_id="10") for item in events[-2:]]
         isolation = MemberIsolationTrace()
         isolation.install(monkeypatch, events, fault)
     else:
@@ -386,8 +388,8 @@ async def test_member_gateway(
                 if search != "once":
                     assert (
                         times["insert_d"]
-                        < times["14_add"]
-                        < times["14_update"]
+                        < times[f"{events[-1].guild_id}_add"]
+                        < times[f"{events[-1].guild_id}_update"]
                         < times["released"]
                     )
                     assert isolation.trace.samples["refill_errors"] == 0

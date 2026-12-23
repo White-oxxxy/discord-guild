@@ -19,6 +19,7 @@ from tests.fixtures.member_candidates import (
     available_candidates,
     read_candidates,
 )
+from tests.fixtures.member_ranges import read_ranges
 from tests.fixtures.member_recovery import MemberRecoveryTrace
 
 
@@ -67,9 +68,7 @@ async def install_refill(
 
         if blocked is not None:
             trace.samples["excluded"] += 1
-            return await read_candidates(
-                app, historical=False, blocked=blocked.heads[0][1]
-            )
+            return await read_ranges(app, blocked.heads[0][1])
 
         page = await read_candidates(app, historical=True)
         if not page.heads:
@@ -84,9 +83,7 @@ async def install_refill(
 
         if not available.heads and blocked is not None:
             trace.samples["skips"] += 1
-            return await read_candidates(
-                app, historical=False, blocked=blocked.heads[0][1]
-            )
+            return await read_ranges(app, blocked.heads[0][1])
 
         return available
 

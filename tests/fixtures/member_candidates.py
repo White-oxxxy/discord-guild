@@ -6,7 +6,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
-from src.infra.adapters.inbox_outbox.candidate import InboxCandidate, InboxCandidatePage
+from src.infra.adapters.inbox_outbox.candidate import InboxCandidatePage
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.fixtures.member_recovery import MemberRecoveryTrace
@@ -25,7 +25,7 @@ type CandidateSearch = Literal[
 
 
 async def read_candidates(
-    app: AsyncContainer, *, historical: bool, blocked: InboxCandidate | None = None
+    app: AsyncContainer, *, historical: bool
 ) -> InboxCandidatePage:
     selector = (await app.get(InboxSelectors)).command
 
@@ -36,7 +36,7 @@ async def read_candidates(
             if historical:
                 await session.execute(text("SET TRANSACTION AS OF SYSTEM TIME '-1s'"))
 
-            return await selector.read(reader, blocked=blocked)
+            return await selector.read(reader, blocked=None)
 
 
 async def available_candidates(
