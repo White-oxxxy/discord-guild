@@ -29,6 +29,7 @@ on:
           - load-crdb-history
           - load-crdb-cleanup
           - load-crdb-head
+          - load-crdb-fallback
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
