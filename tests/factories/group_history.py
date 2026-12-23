@@ -1,7 +1,8 @@
 from typing import ClassVar
+from uuid import UUID
 
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from src.infra.adapters.inbox_outbox.message import MessageStatus
 from src.infra.db.models.inbox import InboxDeliveryModel
@@ -65,8 +66,38 @@ async def seed_history(engine: AsyncEngine, count: int) -> None:
             )
 
 
-async def retire_history(engine: AsyncEngine) -> tuple[int, int]:
+async def retire_ids(
+    conn: AsyncConnection, ids: list[UUID], *, terminal_only: bool = False
+) -> int:
     row = InboxDeliveryModel
+    statement = select(row.id, row.status).where(row.id.in_(ids))
+
+    if terminal_only:
+        statement = statement.where(
+            row.status.in_((MessageStatus.PROCESSED, MessageStatus.FAILED))
+        )
+
+    locked = await conn.execute(statement.with_for_update(skip_locked=True))
+    terminal = [
+        item.id
+        for item in locked
+        if item.status in (MessageStatus.PROCESSED, MessageStatus.FAILED)
+    ]
+    if terminal:
+        changed = await conn.execute(
+            text("""
+            UPDATE inbox_deliveries SET search_retired = true
+            WHERE id = ANY(CAST(:ids AS UUID[])) AND NOT search_retired
+              AND status IN ('PROCESSED','FAILED') RETURNING id
+        """),
+            dict(ids=terminal),
+        )
+        return len(changed.all())
+
+    return 0
+
+
+async def retire_history(engine: AsyncEngine) -> tuple[int, int]:
     cursor: Position | None = None
     retired = 0
     batches = 0
@@ -105,26 +136,7 @@ async def retire_history(engine: AsyncEngine) -> tuple[int, int]:
                 if not items:
                     break
                 batches += 1
-                locked = await conn.execute(
-                    select(row.id, row.status)
-                    .where(row.id.in_([item.id for item in items]))
-                    .with_for_update(skip_locked=True)
-                )
-                terminal = [
-                    item.id
-                    for item in locked
-                    if item.status in (MessageStatus.PROCESSED, MessageStatus.FAILED)
-                ]
-                if terminal:
-                    changed = await conn.execute(
-                        text("""
-                        UPDATE inbox_deliveries SET search_retired = true
-                        WHERE id = ANY(CAST(:ids AS UUID[])) AND NOT search_retired
-                          AND status IN ('PROCESSED','FAILED') RETURNING id
-                    """),
-                        dict(ids=terminal),
-                    )
-                    retired += len(changed.all())
+                retired += await retire_ids(conn, [item.id for item in items])
 
             last = items[-1]
             cursor = (last.queue_key, last.event_created_at, last.id)
