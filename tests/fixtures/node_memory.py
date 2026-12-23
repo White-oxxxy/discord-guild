@@ -34,6 +34,10 @@ def process_group(pid: int, proc: Path, cgroups: Path) -> Path:
     process = proc / str(pid)
     assert (process / "comm").read_text().strip() == "cockroach"
 
+    return container_group(process, cgroups)
+
+
+def container_group(process: Path, cgroups: Path) -> Path:
     group = (process / "cgroup").read_text().splitlines()
     relative = next(line[4:] for line in group if line.startswith("0::/"))
     assert relative and ".." not in Path(relative).parts

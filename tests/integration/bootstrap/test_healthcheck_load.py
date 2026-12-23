@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import subprocess
+from contextlib import AsyncExitStack
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Literal
@@ -12,6 +13,7 @@ import pytest
 
 from tests.fixtures.healthcheck import sample_healthcheck
 from tests.fixtures.node_memory import node_pids, process_group
+from tests.fixtures.probe_cost import measure_probe, select_probe
 from tests.fixtures.sql_cluster import SqlCluster, _compose
 from tests.fixtures.sql_outage import unavailable_sql_port
 
@@ -243,8 +245,6 @@ async def test_silent_sql_outage(
     all_nodes = {"crdb-1", "crdb-2", "crdb-3"}
     sessions: dict[str, asyncpg.Connection] = {}
     connections: list[asyncpg.Connection] = []
-    down = None
-    up = None
 
     try:
         for _ in range(3):
@@ -264,11 +264,8 @@ async def test_silent_sql_outage(
                 }
                 fresh = [tasks.create_task(_probe(sql_cluster)) for _ in range(9)]
 
-                if mode == "drop":
-                    await asyncio.to_thread(
-                        _wait_for_gateway, sql_cluster, "DOWN", before
-                    )
-                    down = round(monotonic() - start, 3)
+                await asyncio.to_thread(_wait_for_gateway, sql_cluster, "DOWN", before)
+                down = round(monotonic() - start, 3)
 
             old = {host: task.result() for host, task in existing.items()}
             new = [task.result() for task in fresh]
@@ -290,17 +287,11 @@ async def test_silent_sql_outage(
                 "http://crdb-3:8080/health?ready=1",
             )
             during = _compose(project, "logs", "--no-color", "haproxy")
-            if mode == "stall":
-                assert "Server cockroach/crdb-3 is DOWN" not in during[len(before) :]
-                assert old["crdb-3"][0] == "TimeoutError"
-                assert any(result == "TimeoutError" for result, _ in new)
-            else:
-                assert await _routes(sql_cluster) == {"crdb-1", "crdb-2"}
+            assert await _routes(sql_cluster) == {"crdb-1", "crdb-2"}
 
         start = monotonic()
-        if mode == "drop":
-            await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
-            up = round(monotonic() - start, 3)
+        await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
+        up = round(monotonic() - start, 3)
     finally:
         for conn in connections:
             conn.terminate()
@@ -317,3 +308,46 @@ async def test_silent_sql_outage(
         f"first_routes={sorted(first)} restored_seconds={monotonic() - start:.3f}",
         flush=True,
     )
+
+
+async def test_blocked_query(sql_cluster: SqlCluster) -> None:
+    async with AsyncExitStack() as stack:
+        sessions: dict[str, asyncpg.Connection] = {}
+        for _ in range(3):
+            connection = await _connect(sql_cluster)
+            stack.push_async_callback(connection.close, timeout=5)
+            sessions[await _gateway(connection)] = connection
+
+        owner, observer, waiter = (sessions[f"crdb-{i}"] for i in range(1, 4))
+        await owner.execute("CREATE TABLE probe_lock (id INT PRIMARY KEY)")
+        await owner.execute("INSERT INTO probe_lock VALUES (1)")
+        lock = "SELECT id FROM probe_lock WHERE id=1 FOR UPDATE"
+        async with owner.transaction():
+            assert await owner.fetchval(lock) == 1
+            start = monotonic()
+            waiting = asyncio.create_task(waiter.fetchval(lock, timeout=10))
+            try:
+                await asyncio.sleep(4)
+                assert not waiting.done()
+                assert await observer.fetchval(
+                    "SELECT count(*) FROM crdb_internal.cluster_locks "
+                    "WHERE table_name = 'probe_lock' AND NOT granted",
+                    timeout=3,
+                )
+                assert await _routes(sql_cluster) == sessions.keys()
+                with pytest.raises(TimeoutError):
+                    await waiting
+            finally:
+                waiting.cancel()
+                await asyncio.gather(waiting, return_exceptions=True)
+
+        elapsed = monotonic() - start
+        assert await waiter.fetchval(lock, timeout=5) == 1
+        print(f"phase=sql_lock host=crdb-3 timeout_seconds={elapsed:.3f}", flush=True)
+
+
+def test_probe_cost(sql_cluster: SqlCluster, tmp_path: Path) -> None:
+    for mode in ("tcp", "builtin", "combined", "combined", "builtin", "tcp"):
+        select_probe(sql_cluster, tmp_path, mode)
+        assert asyncio.run(_routes(sql_cluster)) == {"crdb-1", "crdb-2", "crdb-3"}
+        measure_probe(sql_cluster, mode)
