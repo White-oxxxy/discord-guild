@@ -199,6 +199,10 @@ async def resume(
     breaker = await app.get(InboxCircuitBreaker)
     retry = await app.get(TransactionRetry)
     result = await breaker.run(lambda: retry.run(lambda: deliver(app, item)))
+    if isinstance(result, CircuitBreakerSkipped):
+        await asyncio.sleep(result.retry_after_seconds)
+        result = await breaker.run(lambda: retry.run(lambda: deliver(app, item)))
+
     assert not isinstance(result, CircuitBreakerSkipped)
     assert breaker.state == CircuitState.CLOSED
     return (monotonic() - start) * 1000, result[0]
@@ -221,18 +225,22 @@ async def test_replica_recovery(
 
     attempts: list[float] = []
 
-    def attempted(*args: object) -> None:
-        attempts.append(monotonic())
+    engines: list[AsyncEngine] = []
+
+    def attempted(dialect: object, *args: object) -> None:
+        if any(engine.sync_engine.dialect is dialect for engine in engines):
+            attempts.append(monotonic())
 
     probes = [PoolProbe(prepare=True) for _ in range(replicas)]
     samples: list[float] = []
     async with asyncio.timeout(240), AsyncExitStack() as stack:
-        engines = []
-        apps = []
+        target = type(migration_engine.sync_engine.dialect)
+        event.listen(target, "do_connect", attempted)
+        stack.callback(event.remove, target, "do_connect", attempted)
+        apps: list[AsyncContainer] = []
         for probe in probes:
             engine = probe.engine()
             stack.push_async_callback(engine.dispose)
-            event.listen(engine.sync_engine, "do_connect", attempted, insert=True)
             engines.append(engine)
             apps.append(
                 await stack.enter_async_context(
@@ -240,6 +248,7 @@ async def test_replica_recovery(
                 )
             )
             assert await ping(engine) == 1
+            assert len(attempts) == len(engines)
 
         await migration_engine.dispose()
         for wave in range(waves):
@@ -249,9 +258,9 @@ async def test_replica_recovery(
                     for app, engine in zip(apps, engines, strict=True):
                         group.create_task(open_breaker(app, engine))
             finally:
+                restarting = monotonic()
                 await asyncio.to_thread(start_proxy, recovery_cluster)
 
-            await asyncio.sleep(3)
             attempts.clear()
             start = monotonic()
             async with asyncio.TaskGroup() as group:
@@ -263,14 +272,14 @@ async def test_replica_recovery(
             durations = [round(t.result()[0], 1) for t in tasks]
             samples.extend(durations)
             retries = sum(t.result()[1] > 50 for t in tasks)
+            assert len(attempts) == replicas
             peak = max(
                 sum(t <= other < t + 0.1 for other in attempts) for t in attempts
             )
             print(
-                f"phase=recovery_wave wave={wave} attempts={len(attempts)} peak100={peak} retries={retries} total_ms={durations}",
+                f"phase=recovery_wave wave={wave} restart_ms={(start - restarting) * 1000:.1f} attempts={len(attempts)} peak100={peak} retries={retries} total_ms={durations}",
                 flush=True,
             )
-            assert len(attempts) == replicas
             for app, probe in zip(apps, probes, strict=True):
                 breaker = await app.get(InboxCircuitBreaker)
                 assert breaker.openings == breaker.probes == wave + 1
