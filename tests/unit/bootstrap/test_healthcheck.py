@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.fixtures.healthcheck import sample_healthcheck
+from tests.fixtures.healthcheck import gateway_transitions, sample_healthcheck
 
 
 @pytest.mark.parametrize(
@@ -68,3 +68,22 @@ def test_changed_processes_excluded(
     monkeypatch.setattr("tests.fixtures.healthcheck.monotonic_ns", start_client)
 
     assert sample_healthcheck(42, tmp_path, tmp_path)["stable"] == 0
+
+
+def test_repeated_gateway_messages() -> None:
+    down = "Server cockroach/crdb-3 is DOWN, reason: timeout"
+    logs = "\n".join(
+        [
+            down,
+            f"[WARNING] {down}",
+            "Server cockroach/crdb-2 is DOWN",
+            "Server cockroach/crdb-3 is UP",
+            down,
+        ]
+    )
+    assert gateway_transitions(logs) == [
+        ("crdb-3", "DOWN"),
+        ("crdb-2", "DOWN"),
+        ("crdb-3", "UP"),
+        ("crdb-3", "DOWN"),
+    ]

@@ -11,7 +11,7 @@ from uuid import uuid4
 import asyncpg
 import pytest
 
-from tests.fixtures.healthcheck import sample_healthcheck
+from tests.fixtures.healthcheck import gateway_transitions, sample_healthcheck
 from tests.fixtures.node_memory import node_pids, process_group
 from tests.fixtures.probe_cost import measure_probe, select_probe
 from tests.fixtures.sql_cluster import SqlCluster, _compose
@@ -554,11 +554,14 @@ async def test_delayed_gateway(
         elapsed = [round(result - start, 3) for result in results if result is not None]
         progress = [n - previous for n, previous in zip(counts, baseline, strict=True)]
         changes = during[len(before) :]
-        downs = changes.count(" is DOWN")
+        transitions = gateway_transitions(changes)
+        for line in changes.splitlines():
+            if "Server cockroach/" in line:
+                print(f"phase=gateway_message {line}", flush=True)
         saved = await owner.fetch("SELECT id, n FROM delay_writes ORDER BY id")
         extra = [row["n"] - counts[row["id"]] for row in saved]
         print(
-            f"phase=sql_delay timeout={timeout} downs={downs} closed={sorted(closed)} "
+            f"phase=sql_delay timeout={timeout} transitions={transitions} closed={sorted(closed)} "
             f"slow={sorted(slow)} seconds={elapsed} writes={progress} extra={extra}",
             flush=True,
         )
@@ -569,12 +572,12 @@ async def test_delayed_gateway(
         assert all(n > 0 for i, n in enumerate(progress) if i not in closed)
         assert closed <= slow
 
-        if closed:
+        if timeout == 1:
             assert closed == slow
-            assert downs == 1
-            assert "Server cockroach/crdb-3 is DOWN" in changes
+            assert transitions == [("crdb-3", "DOWN")]
             await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
         else:
-            assert downs == 0
+            assert not closed
+            assert not transitions
 
     await asyncio.to_thread(_wait_for_routes, sql_cluster)

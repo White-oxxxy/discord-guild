@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 from time import monotonic_ns
 
@@ -58,3 +59,17 @@ def sample_healthcheck(pid: int, group: Path, proc: Path) -> dict[str, int | Non
         "client_kib": client_kib,
         "stable": int(before == after and (not others or client_kib is not None)),
     }
+
+
+def gateway_transitions(logs: str) -> list[tuple[str, str]]:
+    states: dict[str, str] = {}
+    transitions = []
+
+    for host, state in re.findall(
+        r"Server cockroach/(crdb-[123]) is (UP|DOWN)\b", logs
+    ):
+        if states.get(host, "UP") != state:
+            transitions.append((host, state))
+            states[host] = state
+
+    return transitions
