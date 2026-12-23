@@ -56,6 +56,7 @@ on:
           - load-reconnect
           - load-reconnect-jitter
           - load-reconnect-memory
+          - load-reconnect-control
           - load
 
 permissions:

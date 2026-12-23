@@ -52,7 +52,9 @@ async def sessions(engine: AsyncEngine) -> set[str]:
         )
 
 
-async def test_repeated_disconnects(
+@pytest.mark.parametrize("restart", [True, False], ids=["restart", "control"])
+async def test_session_memory(
+    restart: bool,
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -108,6 +110,11 @@ async def test_repeated_disconnects(
 
             for wave in range(12):
                 await migration_engine.dispose()
+                if not restart:
+                    await asyncio.sleep(12)
+                    await sample(f"control-{wave}")
+                    continue
+
                 await asyncio.to_thread(stop_proxy, sql_cluster)
                 try:
                     await asyncio.sleep(4)
