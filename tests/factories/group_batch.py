@@ -28,6 +28,7 @@ _SCAN = """
 )
 class BatchGroupSearch(GroupSearch):
     scan: ClassVar[str] = _SCAN
+    bound_end: bool = False
     size: int
     pause_between: bool
     rows: int = 0
@@ -36,6 +37,11 @@ class BatchGroupSearch(GroupSearch):
 
     async def _end(self) -> Position | None:
         async with self.session.begin():
+            if self.bound_end:
+                await self.session.execute(
+                    text("SET LOCAL statement_timeout = '500ms'")
+                )
+
             result = await self.session.execute(
                 text(
                     self.scan

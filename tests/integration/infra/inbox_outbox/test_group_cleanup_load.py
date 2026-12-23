@@ -26,6 +26,7 @@ from tests.factories.group_history import (
     create_search_index,
     retire_ids,
     seed_history,
+    terminal_ids,
 )
 from tests.factories.group_search import COMMAND
 from tests.fixtures.member_isolation import isolated_events
@@ -77,6 +78,21 @@ async def check_claim(search: CompactSearch, *, control: bool) -> str:
     return result
 
 
+async def fallback(search: CompactSearch) -> str:
+    try:
+        keys = await search.page("")
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) != "57014":
+            raise
+        return "busy"
+
+    for key in keys:
+        if await search.process(key, timeout_ms=300):
+            return "committed"
+
+    return "busy"
+
+
 async def probe(
     search: CompactSearch, engine: AsyncEngine, direct: bool
 ) -> tuple[str, float]:
@@ -86,8 +102,12 @@ async def probe(
             result = "committed"
         else:
             result = "claim_timeout" if search.timeouts else "skipped"
-            detail = await check_claim(search, control=False)
-            result += "_" + detail
+            if search.bound_end:
+                if await search.process("9999", timeout_ms=300):
+                    result = "committed"
+            else:
+                detail = await check_claim(search, control=False)
+                result += "_" + detail
     else:
         try:
             result = await search.search(engine)
@@ -95,20 +115,28 @@ async def probe(
             if getattr(error.orig, "sqlstate", None) != "57014":
                 raise
             result = "page_timeout" if search.pages else "end_timeout"
+            if search.bound_end:
+                print(f"phase=cleanup_fallback reason={result}", flush=True)
+                result = await fallback(search)
 
     return result, monotonic() - start
 
 
 @pytest.mark.parametrize("commit", [True, False])
 @pytest.mark.parametrize(
-    ("history", "direct", "terminal_only", "tail"),
+    ("history", "direct", "mode", "tail"),
     [
-        (512, True, False, False),
-        (512, False, False, False),
-        (1, True, False, False),
-        (1, True, True, False),
-        (1, False, True, False),
-        (1, False, True, True),
+        (512, True, "all", False),
+        (512, False, "all", False),
+        (1, True, "all", False),
+        (1, True, "filter", False),
+        (1, False, "filter", False),
+        (1, False, "filter", True),
+        (1, True, "preselect", False),
+        (1, False, "preselect", False),
+        (1, False, "preselect", True),
+        (512, False, "preselect", False),
+        (1, False, "both_busy", False),
     ],
 )
 async def test_stalled_cleanup(
@@ -117,7 +145,7 @@ async def test_stalled_cleanup(
     member_observed: GuildMemberObservedIntegrationEvent,
     history: int,
     direct: bool,
-    terminal_only: bool,
+    mode: str,
     tail: bool,
     commit: bool,
 ) -> None:
@@ -133,10 +161,12 @@ async def test_stalled_cleanup(
         for item in events:
             await inbox.add(item, subscription=COMMAND)
 
+    preselect = mode in ("preselect", "both_busy")
     search = CompactSearch(
         session=session,
         processor=processor,
-        strategy="index",
+        strategy="ranges" if preselect else "index",
+        bound_end=preselect,
         size=128,
         pause_between=False,
     )
@@ -147,6 +177,7 @@ async def test_stalled_cleanup(
         asyncio.timeout(30),
         migration_engine.connect() as writer,
         migration_engine.connect() as monitor,
+        migration_engine.connect() as blocker,
     ):
         ids = (
             await writer.execute(
@@ -156,12 +187,25 @@ async def test_stalled_cleanup(
                 )
             )
         ).all()
+        batch = [item.id for item in ids]
+        if preselect:
+            batch = await terminal_ids(writer, batch)
+            await writer.rollback()
+            assert len(batch) == history
+
         assert (
-            await retire_ids(
-                writer, [item.id for item in ids], terminal_only=terminal_only
-            )
-            == history
+            await retire_ids(writer, batch, terminal_only=mode == "filter") == history
         )
+
+        if mode == "both_busy":
+            changed = await blocker.scalar(
+                text("""
+                UPDATE inbox_deliveries SET status='PROCESSED', processed_at=now()
+                WHERE event_id=:event_id RETURNING id
+            """),
+                {"event_id": events[0].event_id},
+            )
+            assert changed is not None
 
         async with asyncio.TaskGroup() as group:
             start = monotonic()
@@ -178,6 +222,7 @@ async def test_stalled_cleanup(
             await asyncio.sleep(max(0, 2 - (monotonic() - start)))
             early = reader.done()
             pages = search.pages
+            await blocker.rollback()
             if commit:
                 await writer.commit()
             else:
@@ -185,9 +230,13 @@ async def test_stalled_cleanup(
 
         result, seconds = reader.result()
         print(
-            f"phase=cleanup history={history} direct={direct} filtered={terminal_only} tail={tail} commit={commit} early={early} pages_before_release={pages} waiting={waiting} result={result} seconds={seconds:.4f}",
+            f"phase=cleanup history={history} direct={direct} mode={mode} tail={tail} commit={commit} early={early} pages_before_release={pages} waiting={waiting} result={result} seconds={seconds:.4f}",
             flush=True,
         )
+        if preselect:
+            assert early
+            assert result == ("busy" if mode == "both_busy" else "committed")
+
         if result != "committed":
             assert await search.search(migration_engine) == "committed"
 
@@ -236,3 +285,41 @@ async def test_stalled_cleanup(
                 )
                 == 6
             )
+
+
+async def test_preselection_rechecks_requeued_delivery(
+    migration_engine: AsyncEngine,
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    await create_search_index(migration_engine)
+    item = replace(member_observed, guild_id="9999")
+
+    async with session.begin():
+        await inbox.add(item, subscription=COMMAND)
+        assert await inbox.get_next_pending(subscription=COMMAND) == item
+        await inbox.mark_as_failed(
+            item.event_id, subscription=COMMAND, retry_key="retry"
+        )
+
+    async with migration_engine.connect() as writer:
+        identity = await writer.scalar(select(InboxDeliveryModel.id))
+        assert identity is not None
+        batch = await terminal_ids(writer, [identity])
+        assert batch == [identity]
+        await writer.rollback()
+
+        async with session.begin():
+            assert await inbox.requeue_failed(item.event_id, subscription=COMMAND)
+
+        async with writer.begin():
+            assert await retire_ids(writer, batch) == 0
+
+    async with session.begin():
+        assert (
+            await session.scalar(text("SELECT search_retired FROM inbox_deliveries"))
+            is False
+        )
+        assert await inbox.get_next_pending(subscription=COMMAND) == item

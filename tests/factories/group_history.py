@@ -66,6 +66,16 @@ async def seed_history(engine: AsyncEngine, count: int) -> None:
             )
 
 
+async def terminal_ids(conn: AsyncConnection, ids: list[UUID]) -> list[UUID]:
+    row = InboxDeliveryModel
+    statement = select(row.id).where(
+        row.id.in_(ids),
+        row.status.in_((MessageStatus.PROCESSED, MessageStatus.FAILED)),
+    )
+
+    return list(await conn.scalars(statement))
+
+
 async def retire_ids(
     conn: AsyncConnection, ids: list[UUID], *, terminal_only: bool = False
 ) -> int:

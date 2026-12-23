@@ -148,7 +148,7 @@ class GroupSearch:
         finally:
             self.page_seconds += monotonic() - start
 
-    async def process(self, key: str) -> bool:
+    async def process(self, key: str, *, timeout_ms: int = 50) -> bool:
         candidate = InboxCandidate(
             subscription=COMMAND,
             source_context="Collector",
@@ -158,7 +158,9 @@ class GroupSearch:
         self.probes += 1
         try:
             async with self.session.begin():
-                await self.session.execute(text("SET LOCAL statement_timeout = '50ms'"))
+                await self.session.execute(
+                    text(f"SET LOCAL statement_timeout = '{timeout_ms}ms'")
+                )
                 message = await self.processor._inbox.claim(candidate)
                 if message is None:
                     return False
@@ -172,6 +174,11 @@ class GroupSearch:
         except DBAPIError as error:
             if getattr(error.orig, "sqlstate", None) != "57014":
                 raise
+            statement = " ".join((error.statement or "").split())
+            print(
+                f"phase=cleanup_timeout ms={timeout_ms} sql={statement[:450]}",
+                flush=True,
+            )
             self.timeouts += 1
             return False
         return True
