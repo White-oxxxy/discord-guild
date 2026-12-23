@@ -9,7 +9,12 @@ from tests.fixtures.sql_cluster import SqlCluster, _compose
 
 
 def select_probe(
-    cluster: SqlCluster, directory: Path, mode: str, *, interval: int | None = None
+    cluster: SqlCluster,
+    directory: Path,
+    mode: str,
+    *,
+    interval: int | None = None,
+    check_timeout: int | None = None,
 ) -> None:
     config = Path("docker_compose/haproxy/haproxy.cfg").read_text()
     start = config.index("    option tcp-check")
@@ -32,6 +37,12 @@ def select_probe(
             f"default-server check inter {interval}s fastinter 1s downinter 1s fall 2 rise 2",
         )
         mode = f"{mode}-{interval}s"
+
+    if check_timeout is not None:
+        assert mode == "combined" and check_timeout in (1, 2)
+        assert config.count("timeout check 2s") == 1
+        config = config.replace("timeout check 2s", f"timeout check {check_timeout}s")
+        mode = f"{mode}-timeout-{check_timeout}s"
 
     target = directory / f"{mode}.cfg"
     target.write_text(config)

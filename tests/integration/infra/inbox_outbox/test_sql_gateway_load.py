@@ -1,6 +1,7 @@
 import asyncio
 import os
 from dataclasses import replace
+from pathlib import Path
 from time import perf_counter
 from typing import Literal
 from uuid import UUID
@@ -25,6 +26,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
+from tests.fixtures.probe_cost import select_probe
 from tests.fixtures.sql_cluster import SqlCluster, stop_gateway
 from tests.fixtures.sql_outage import unavailable_sql_port
 from tests.ioc.database import engine_provider, inbox_settings
@@ -39,7 +41,10 @@ pytestmark = [
 
 
 @pytest.fixture
-def cockroach_url(sql_cluster: SqlCluster) -> str:
+def cockroach_url(sql_cluster: SqlCluster, tmp_path: Path) -> str:
+    if os.getenv("GUILD_CRDB_PROBE_TIMEOUTS") == "1":
+        select_probe(sql_cluster, tmp_path, "combined", check_timeout=1)
+
     return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
 
 

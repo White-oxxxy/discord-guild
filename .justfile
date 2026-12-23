@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-crdb-probe-timeouts: _stand-host
+    GUILD_CRDB_HEALTHCHECK=1 GUILD_CRDB_PROBE_TIMEOUTS=1 GUILD_SQL_GATEWAY_TEST=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_healthcheck_load.py::test_probe_timeouts tests/integration/infra/inbox_outbox/test_sql_gateway_load.py -k "probe_timeouts or drop or stall"
+
 load-crdb-intervals: _stand-host
     GUILD_CRDB_HEALTHCHECK=1 GUILD_CRDB_INTERVALS=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_healthcheck_load.py::test_probe_intervals
 

@@ -177,6 +177,13 @@ async def _routes(cluster: SqlCluster) -> set[str]:
     return {await _check_sql(cluster) for _ in range(9)}
 
 
+def _wait_for_routes(sql_cluster: SqlCluster) -> None:
+    deadline = monotonic() + 30
+    while asyncio.run(_routes(sql_cluster)) != {"crdb-1", "crdb-2", "crdb-3"}:
+        assert monotonic() < deadline
+        sleep(0.25)
+
+
 def _wait_for_gateway(cluster: SqlCluster, state: str, previous: str) -> None:
     for _ in range(80):
         logs = _compose(cluster.project, "logs", "--no-color", "haproxy")
@@ -370,10 +377,7 @@ def test_probe_cost(sql_cluster: SqlCluster, tmp_path: Path) -> None:
 def test_probe_intervals(sql_cluster: SqlCluster, tmp_path: Path) -> None:
     for interval in (1, 2, 3, 5):
         select_probe(sql_cluster, tmp_path, "combined", interval=interval)
-        deadline = monotonic() + 30
-        while asyncio.run(_routes(sql_cluster)) != {"crdb-1", "crdb-2", "crdb-3"}:
-            assert monotonic() < deadline
-            sleep(0.25)
+        _wait_for_routes(sql_cluster)
 
         measure_probe(sql_cluster, f"combined-{interval}s")
 
@@ -387,5 +391,81 @@ def test_probe_intervals(sql_cluster: SqlCluster, tmp_path: Path) -> None:
             sleep(delay)
             asyncio.run(_check_silent_outage(sql_cluster, "drop"))
 
+            sleep(delay)
+            asyncio.run(_check_silent_outage(sql_cluster, "stall"))
+
+
+async def _write_until(
+    connection: asyncpg.Connection, key: int, deadline: float
+) -> int:
+    count = 0
+
+    while monotonic() < deadline:
+        value = await connection.fetchval(
+            "UPDATE probe_writes SET n = n + 1 WHERE id = $1 RETURNING n",
+            key,
+            timeout=10,
+        )
+        count += 1
+        assert value == count
+
+    return count
+
+
+async def _check_writes(cluster: SqlCluster, timeout: int) -> None:
+    async with AsyncExitStack() as stack:
+        connections = []
+        hosts = set()
+        for _ in range(12):
+            connection = await _connect(cluster)
+            stack.push_async_callback(connection.close, timeout=5)
+            connections.append(connection)
+            hosts.add(await _gateway(connection))
+
+        assert hosts == {"crdb-1", "crdb-2", "crdb-3"}
+        owner = connections[0]
+        await owner.execute(
+            "CREATE TABLE IF NOT EXISTS probe_writes (id INT PRIMARY KEY, n INT NOT NULL)"
+        )
+        await owner.execute(
+            "UPSERT INTO probe_writes SELECT i, 0 FROM generate_series(1, 12) AS t(i)"
+        )
+        before = _compose(cluster.project, "logs", "--no-color", "haproxy")
+        start = monotonic()
+        async with asyncio.TaskGroup() as tasks:
+            writers = [
+                tasks.create_task(_write_until(conn, key, start + 30))
+                for key, conn in enumerate(connections, 1)
+            ]
+
+        elapsed = monotonic() - start
+        counts = [writer.result() for writer in writers]
+        assert min(counts) > 0
+        assert await owner.fetchval("SELECT sum(n) FROM probe_writes") == sum(counts)
+        assert all(not conn.is_closed() for conn in connections)
+        logs = _compose(cluster.project, "logs", "--no-color", "haproxy")
+        downs = logs[len(before) :].count(" is DOWN")
+        print(
+            f"phase=sql_writes timeout={timeout} seconds={elapsed:.3f} "
+            f"writes={sum(counts)} sessions={len(connections)} downs={downs}",
+            flush=True,
+        )
+        assert downs == 0
+
+
+@pytest.mark.skipif(
+    os.getenv("GUILD_CRDB_PROBE_TIMEOUTS") != "1",
+    reason="Run with just load-crdb-probe-timeouts",
+)
+def test_probe_timeouts(sql_cluster: SqlCluster, tmp_path: Path) -> None:
+    for timeout in (2, 1, 1, 2):
+        select_probe(sql_cluster, tmp_path, "combined", check_timeout=timeout)
+        _wait_for_routes(sql_cluster)
+
+        asyncio.run(_check_writes(sql_cluster, timeout))
+
+        for delay in (0, 0.5):
+            sleep(delay)
+            asyncio.run(_check_silent_outage(sql_cluster, "drop"))
             sleep(delay)
             asyncio.run(_check_silent_outage(sql_cluster, "stall"))

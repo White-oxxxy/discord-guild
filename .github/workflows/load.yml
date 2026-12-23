@@ -15,6 +15,7 @@ on:
           - load-crdb-gc
           - load-crdb-healthcheck
           - load-crdb-intervals
+          - load-crdb-probe-timeouts
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
