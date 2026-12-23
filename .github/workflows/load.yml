@@ -15,6 +15,7 @@ on:
           - load-crdb-gc
           - load-crdb-healthcheck
           - load-commands-connection
+          - load-commands-idle
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
