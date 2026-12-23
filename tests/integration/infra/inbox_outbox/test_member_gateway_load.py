@@ -24,6 +24,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberProfile,
     ObservedProfileText,
 )
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.factory import CockroachEngineFactory
 from src.infra.db.models.event_store import DomainEventModel
 from src.infra.db.models.inbox import InboxDeliveryModel
@@ -99,12 +100,12 @@ async def _verify_history(
 
 @pytest.mark.parametrize(
     "fault",
-    ["control", "drop", "probe", "drop", "control"]
+    ["control", "drop", "probe", "limited", "drop", "limited", "control"]
     if os.getenv("GUILD_CRDB_RECOVERY") == "1"
     else ["short", "slow", "drop", "stall"],
 )
 async def test_member_gateway(
-    fault: Literal["short", "slow", "drop", "stall", "control", "probe"],
+    fault: Literal["short", "slow", "drop", "stall", "control", "probe", "limited"],
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -152,7 +153,7 @@ async def test_member_gateway(
 
         if trace is not None:
             try:
-                await trace.label(self._session)
+                await trace.label(self._session, limited=fault == "limited")
             except Exception:
                 finished.set()
                 raise
@@ -225,6 +226,17 @@ async def test_member_gateway(
         finally:
             await engine.dispose()
 
+    async def completed_count() -> int:
+        async with session.begin():
+            count = await session.scalar(
+                select(func.count(InboxDeliveryModel.id)).where(
+                    InboxDeliveryModel.status == MessageStatus.PROCESSED
+                )
+            )
+            assert count is not None
+            return count
+
+    retry = TransactionRetry()
     async with asyncio.timeout(120), asyncio.TaskGroup() as group:
         for _ in range(3):
             group.create_task(run())
@@ -238,13 +250,8 @@ async def test_member_gateway(
             if fault == "probe":
                 group.create_task(trace.check_lock(migration_engine))
         while True:
-            async with session.begin():
-                completed = await session.scalar(
-                    select(func.count(InboxDeliveryModel.id)).where(
-                        InboxDeliveryModel.status == MessageStatus.PROCESSED
-                    )
-                )
-            if trace is not None and completed is not None and completed >= 10:
+            completed = await retry.run(completed_count)
+            if trace is not None and completed >= 10:
                 trace.record("target_visible")
             if completed == len(events):
                 break
@@ -260,5 +267,5 @@ async def test_member_gateway(
         flush=True,
     )
     assert (outcome == "COMMIT") == (fault in ("control", "short", "slow"))
-    assert attempts[target] == (2 if fault in ("drop", "probe") else 1)
+    assert attempts[target] == (2 if fault in ("drop", "probe", "limited") else 1)
     await _verify_history(session, events)

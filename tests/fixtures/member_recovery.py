@@ -6,7 +6,7 @@ from time import monotonic
 from uuid import UUID
 
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import event, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
@@ -59,6 +59,30 @@ class MemberRecoveryTrace:
             sync.dialect, "connect", self._timed("connect", sync.dialect.connect)
         )
 
+        started: dict[int, float] = {}
+
+        def before(
+            _conn: object, cursor: object, statement: str, *args: object
+        ) -> None:
+            if "inbox_deliveries" in statement:
+                started[id(cursor)] = monotonic()
+
+        def after(_conn: object, cursor: object, statement: str, *args: object) -> None:
+            start = started.pop(id(cursor), None)
+            if start is None or self.origin is None:
+                return
+
+            duration = monotonic() - start
+            if duration > 0.25:
+                print(
+                    f"phase=recovery_sql start={start - self.origin:.3f} seconds={duration:.3f} "
+                    f"skip={'SKIP LOCKED' in statement} sql={' '.join(statement.split())[:130]}",
+                    flush=True,
+                )
+
+        event.listen(sync, "before_cursor_execute", before)
+        event.listen(sync, "after_cursor_execute", after)
+
     async def track_claims(
         self, session: AsyncSession, target: UUID, patch: pytest.MonkeyPatch
     ) -> None:
@@ -88,7 +112,13 @@ class MemberRecoveryTrace:
 
         patch.setattr(SQLAlchemyInboxAdapter, "_claim_by_id", claim)
 
-    async def label(self, session: AsyncSession) -> None:
+    async def label(self, session: AsyncSession, *, limited: bool) -> None:
+        if limited:
+            await session.execute(
+                text("SET LOCAL idle_in_transaction_session_timeout = '5s'")
+            )
+        idle = await session.scalar(text("SHOW idle_in_transaction_session_timeout"))
+        print(f"phase=recovery_limit idle={idle}", flush=True)
         await session.execute(text("SET application_name = 'guild_member_recovery'"))
         self.transaction = await session.scalar(
             text(
