@@ -3,6 +3,7 @@ import subprocess
 from collections.abc import Iterator
 from contextlib import contextmanager
 from ipaddress import IPv4Address
+from typing import Literal
 
 from tests.fixtures.sql_cluster import SqlCluster
 
@@ -16,7 +17,9 @@ def _inspect(container: str, template: str) -> str:
 
 
 @contextmanager
-def unavailable_sql_port(cluster: SqlCluster) -> Iterator[None]:
+def unavailable_sql_port(
+    cluster: SqlCluster, *, mode: Literal["reset", "drop", "stall"] = "reset"
+) -> Iterator[None]:
     assert re.fullmatch(r"guild-test-[0-9a-f]{32}", cluster.project)
     proxy = f"{cluster.project}-haproxy-1"
     gateway = f"{cluster.project}-crdb-3-1"
@@ -31,19 +34,31 @@ def unavailable_sql_port(cluster: SqlCluster) -> Iterator[None]:
         )
     )
     command = ["sudo", "-n", "nsenter", f"--net={namespace}", "iptables", "-w", "3"]
-    rule = [
-        "OUTPUT",
-        "-p",
-        "tcp",
-        "-d",
-        str(address),
-        "--dport",
-        "26257",
-        "-j",
-        "REJECT",
-        "--reject-with",
-        "tcp-reset",
-    ]
+    if mode == "stall":
+        rule = [
+            "INPUT",
+            "-p",
+            "tcp",
+            "-s",
+            str(address),
+            "--sport",
+            "26257",
+            "--tcp-flags",
+            "SYN,FIN,RST",
+            "NONE",
+            "-m",
+            "length",
+            "--length",
+            "61:65535",
+            "-j",
+            "DROP",
+        ]
+    else:
+        rule = ["OUTPUT", "-p", "tcp", "-d", str(address), "--dport", "26257"]
+        if mode == "drop":
+            rule.extend(["-j", "DROP"])
+        else:
+            rule.extend(["-j", "REJECT", "--reject-with", "tcp-reset"])
 
     subprocess.run([*command, "-I", *rule], check=True, timeout=5)
     try:

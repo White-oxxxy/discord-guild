@@ -1,4 +1,5 @@
 import subprocess
+from typing import Literal
 
 import pytest
 
@@ -17,7 +18,10 @@ def test_reject_unexpected_network(
         pytest.fail("Unexpected network accepted")
 
 
-def test_restore_sql_port_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("mode", ["reset", "drop", "stall"])
+def test_restore_sql_port_on_failure(
+    monkeypatch: pytest.MonkeyPatch, mode: Literal["reset", "drop", "stall"]
+) -> None:
     cluster = SqlCluster(project="guild-test-" + "a" * 32, port=26258)
     values = iter(
         [f"{cluster.project}_default", "/var/run/docker/netns/abcd", "172.20.0.4"]
@@ -30,11 +34,22 @@ def test_restore_sql_port_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sql_outage, "_inspect", lambda *_: next(values))
     monkeypatch.setattr(subprocess, "run", record)
 
-    with pytest.raises(TimeoutError), sql_outage.unavailable_sql_port(cluster):
+    with (
+        pytest.raises(TimeoutError),
+        sql_outage.unavailable_sql_port(cluster, mode=mode),
+    ):
         raise TimeoutError
 
     insert, delete = commands
     assert "--net=/var/run/docker/netns/abcd" in insert
-    assert insert[insert.index("--dport") + 1] == "26257"
-    assert insert[insert.index("-d") + 1] == "172.20.0.4"
+    assert insert[insert.index("-j") + 1] == ("REJECT" if mode == "reset" else "DROP")
+    if mode == "stall":
+        assert "INPUT" in insert
+        assert insert[insert.index("--sport") + 1] == "26257"
+        assert insert[insert.index("-s") + 1] == "172.20.0.4"
+        assert "SYN,FIN,RST" in insert
+    else:
+        assert "OUTPUT" in insert
+        assert insert[insert.index("--dport") + 1] == "26257"
+        assert insert[insert.index("-d") + 1] == "172.20.0.4"
     assert delete == ["-D" if item == "-I" else item for item in insert]
