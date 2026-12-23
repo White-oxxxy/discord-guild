@@ -84,7 +84,10 @@ def stop_proxy(cluster: SqlCluster) -> None:
 def start_proxy(cluster: SqlCluster) -> None:
     _compose(
         cluster.project,
-        "start",
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-recreate",
         "--wait",
         "--wait-timeout",
         "45",
