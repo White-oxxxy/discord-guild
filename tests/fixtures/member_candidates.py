@@ -6,8 +6,7 @@ from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
-from src.infra.adapters.inbox_outbox.candidate import InboxCandidatePage
-from src.infra.adapters.inbox_outbox.message import MessageStatus
+from src.infra.adapters.inbox_outbox.candidate import InboxCandidate, InboxCandidatePage
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.fixtures.member_recovery import MemberRecoveryTrace
@@ -26,7 +25,7 @@ type CandidateSearch = Literal[
 
 
 async def read_candidates(
-    app: AsyncContainer, *, historical: bool
+    app: AsyncContainer, *, historical: bool, blocked: InboxCandidate | None = None
 ) -> InboxCandidatePage:
     selector = (await app.get(InboxSelectors)).command
 
@@ -37,17 +36,15 @@ async def read_candidates(
             if historical:
                 await session.execute(text("SET TRANSACTION AS OF SYSTEM TIME '-1s'"))
 
-            return await selector.read(reader, blocked=None)
+            return await selector.read(reader, blocked=blocked)
 
 
 async def available_candidates(
-    app: AsyncContainer, page: InboxCandidatePage, *, pending_only: bool = False
+    app: AsyncContainer, page: InboxCandidatePage
 ) -> InboxCandidatePage:
     row = InboxDeliveryModel
     identities = [position[1] for position, _ in page.heads]
     statement = select(row.id).where(row.id.in_(identities))
-    if pending_only:
-        statement = statement.where(row.status == MessageStatus.PENDING)
     statement = statement.with_for_update(skip_locked=True)
 
     async with app() as request:

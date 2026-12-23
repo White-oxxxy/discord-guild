@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.inbox_outbox.candidate import (
-    InboxCandidateCursor,
     InboxCandidatePage,
 )
 from src.infra.adapters.inbox_outbox.message import MessageStatus
@@ -18,7 +17,6 @@ from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from tests.fixtures.member_candidates import (
     CandidateSearch,
     available_candidates,
-    prepare_candidates,
     read_candidates,
 )
 from tests.fixtures.member_recovery import MemberRecoveryTrace
@@ -56,8 +54,44 @@ async def install_refill(
             selector.buffer.settings, candidate_batch_size=1
         )
 
+    blocked: InboxCandidatePage | None = None
+    deadline = 0.0
+
+    async def next_page() -> InboxCandidatePage:
+        nonlocal blocked, deadline
+        if blocked is not None:
+            trace.samples["rechecks"] += 1
+            unlocked = await available_candidates(app, blocked)
+            if unlocked.heads or monotonic() >= deadline:
+                blocked = None
+
+        if blocked is not None:
+            trace.samples["excluded"] += 1
+            return await read_candidates(
+                app, historical=False, blocked=blocked.heads[0][1]
+            )
+
+        page = await read_candidates(app, historical=True)
+        if not page.heads:
+            return page
+
+        trace.samples["probes"] += 1
+        available = await available_candidates(app, page)
+        if page.heads[0] not in available.heads:
+            blocked = replace(page, heads=page.heads[:1])
+            deadline = monotonic() + 8
+            trace.record("blocked")
+
+        if not available.heads and blocked is not None:
+            trace.samples["skips"] += 1
+            return await read_candidates(
+                app, historical=False, blocked=blocked.heads[0][1]
+            )
+
+        return available
+
     if search == "expired":
-        await prepare_candidates(app, "snapshot", trace, None)
+        selector.load(await next_page())
         assert selector.first() is not None
         await asyncio.sleep(selector.buffer.settings.candidate_ttl_ms / 1000 + 0.05)
         assert selector.first() is None
@@ -83,21 +117,10 @@ async def install_refill(
 
         trace.samples["pages"] += 1
         try:
-            page = await read_candidates(app, historical=True)
+            page = await next_page()
             if page.heads:
-                trace.samples["probes"] += 1
-                available = await available_candidates(app, page, pending_only=True)
-                if available.heads:
-                    trace.samples["loads"] += 1
-                    return available
-
-                last = page.heads[-1][0]
-                if page.through is not None and last < page.through:
-                    trace.samples["skips"] += 1
-                    selector.cursor = InboxCandidateCursor(
-                        after=last, through=page.through
-                    )
-                    return available
+                trace.samples["loads"] += 1
+                return page
 
             selector.reset()
             trace.samples["idle"] += 1
