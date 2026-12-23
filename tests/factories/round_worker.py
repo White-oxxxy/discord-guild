@@ -41,6 +41,7 @@ async def run(rounds: int) -> None:
         adapter: SQLAlchemyInboxAdapter, identity: UUID, subscription: InboxSubscription
     ) -> BaseIntegrationEvent | None:
         start = monotonic()
+        print("probe", subscription.value, identity, start, flush=True)
         result = await claim(adapter, identity, subscription)
         if result is None:
             print("miss", subscription.value, identity, start, monotonic(), flush=True)

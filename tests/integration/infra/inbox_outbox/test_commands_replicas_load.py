@@ -67,6 +67,59 @@ async def drained(
             await asyncio.sleep(0.25)
 
 
+def report_paced(
+    series: int,
+    sub: str,
+    origin: float,
+    commits: dict[UUID, float],
+    released: dict[UUID, float],
+    probes: dict[tuple[str, UUID], list[float]],
+    skipped: set[tuple[str, UUID]],
+    records: dict[tuple[str, UUID], tuple[float, float]],
+    published: dict[UUID, tuple[str, int, int]],
+) -> None:
+    def ms(delta: float) -> float:
+        return round(delta * 1000, 2)
+
+    data: dict[str, list[float]] = {
+        "lag": [],
+        "first": [],
+        "retry": [],
+        "late": [],
+        "depth": [],
+        "age": [],
+    }
+    assert len(commits) == 480
+    for index, (identity, commit) in enumerate(commits.items()):
+        data["lag"].append(ms(commit - origin - index / 10))
+        if published[identity][0] != "loaded":
+            continue
+
+        key = sub, identity
+        starts = sorted(probes[key])
+        unlock = released[identity]
+        data["first"].append(ms(starts[0] - commit))
+        if starts[0] >= unlock:
+            data["late"].append(ms(starts[0] - unlock))
+        elif key in skipped:
+            after = [start for start in starts if start >= unlock]
+            if after:
+                data["retry"].append(ms(after[0] - unlock))
+
+    assert len(data["first"]) == 24
+    for second in range(1, 49):
+        now = origin + second
+        pending = [
+            commit
+            for identity, commit in commits.items()
+            if commit <= now < records[sub, identity][1]
+        ]
+        data["depth"].append(len(pending))
+        data["age"].append(ms(now - min(pending, default=now)))
+
+    print(f"phase=paced series={series} sub={sub} ms={json.dumps(data)}", flush=True)
+
+
 async def test_replicas(
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
@@ -78,6 +131,7 @@ async def test_replicas(
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
     observations = set()
+    paced = os.getenv("GUILD_PACED") == "1"
     order = [(1, 1), (3, 2), (1, 2), (3, 1)]
 
     for series, (replicas, rounds) in enumerate(order + order[::-1]):
@@ -93,6 +147,8 @@ async def test_replicas(
         published: dict[UUID, tuple[str, int, int]] = {}
         released: dict[UUID, float] = {}
         points: list[list[float]] = []
+        commits: dict[UUID, float] = {}
+        probes: dict[tuple[str, UUID], list[float]] = {}
         base = 10000 + series * 1000
 
         async def send(group: int, kind: str) -> UUID:
@@ -150,14 +206,19 @@ async def test_replicas(
             await asyncio.sleep(1)
             points.append(memory(workers))
 
-            for cycle in range(16):
-                loaded = cycle >= 4
+            origin = monotonic()
+            for cycle in range(24 if paced else 16):
+                loaded = paced or cycle >= 4
+                deadline = origin + cycle * 2
+                if paced:
+                    await asyncio.sleep(max(0, deadline - monotonic()))
                 if cycle == 4:
                     load_start = monotonic()
                 row = InboxDeliveryModel
                 async with session.begin():
                     head = await send(100 + cycle, "loaded" if loaded else "idle")
-                    await send(100 + cycle, "follower")
+                    if not paced:
+                        await send(100 + cycle, "follower")
                     ids = (
                         await session.scalars(
                             select(row.id).where(row.event_id == head)
@@ -173,6 +234,9 @@ async def test_replicas(
                         )
                     )
 
+                if paced:
+                    commits[head] = monotonic()
+
                 async with migration_engine.connect() as blocker:
                     held = await blocker.scalars(
                         select(row.id)
@@ -183,6 +247,30 @@ async def test_replicas(
                     start = monotonic()
                     for target in ids:
                         targets[target] = head, start + 0.5
+                    if paced:
+                        for tick in range(1, 20):
+                            await asyncio.sleep(
+                                max(0, deadline + tick / 10 - monotonic())
+                            )
+                            if tick == 13:
+                                released[head] = monotonic()
+                                await blocker.rollback()
+
+                            async with session.begin():
+                                if tick == 1:
+                                    identity = await send(100 + cycle, "follower")
+                                elif tick == 7:
+                                    identity = await send(200 + cycle, "rare")
+                                else:
+                                    identity = await send(tick, "hot")
+
+                            commits[identity] = monotonic()
+                            if tick == 7:
+                                released[identity] = commits[identity]
+
+                        points.append(memory(workers))
+                        continue
+
                     if loaded:
                         async with session.begin():
                             for group in range(12):
@@ -250,6 +338,9 @@ async def test_replicas(
                     assert (sub, identity) not in records
                     records[sub, identity] = (float(enter), float(done))
                     retries += int(attempts) - 1
+                elif parts[0] == "probe" and UUID(parts[2]) in targets:
+                    head, _ = targets[UUID(parts[2])]
+                    probes.setdefault((parts[1], head), []).append(float(parts[3]))
                 elif parts[0] == "miss" and UUID(parts[2]) in targets:
                     head, due = targets[UUID(parts[2])]
                     if due <= float(parts[3]) and float(parts[4]) <= released[head]:
@@ -283,6 +374,19 @@ async def test_replicas(
                     if kind != "rare":
                         assert entered >= released[identity]
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
+
+            if paced:
+                report_paced(
+                    series,
+                    sub,
+                    origin,
+                    commits,
+                    released,
+                    probes,
+                    skipped,
+                    records,
+                    published,
+                )
 
             timings["observed"] = observed
             print(

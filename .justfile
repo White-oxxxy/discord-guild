@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-commands-paced: _stand-host
+    GUILD_PACED=1 just load-commands-replicas
+
 load-commands-replicas: _stand-host
     GUILD_COMMANDS_REPLICAS=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_commands_replicas_load.py
 
