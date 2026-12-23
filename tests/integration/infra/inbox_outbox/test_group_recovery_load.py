@@ -92,7 +92,7 @@ class BlockedSetup(PoolProbe):
             raise
 
 
-@pytest.mark.parametrize("mode", ["timeout", "mapped", "cancel"])
+@pytest.mark.parametrize("mode", ["timeout", "mapped", "cancel", "half_open"])
 async def test_interrupted_setup(
     mode: str,
     migration_engine: AsyncEngine,
@@ -110,7 +110,7 @@ async def test_interrupted_setup(
         prepare=True,
         identity=identity,
         limit=8 if mode == "cancel" else 0.4,
-        mapped=mode == "mapped",
+        mapped=mode in ("mapped", "half_open"),
     )
     engine = probe.engine()
     breaker = await queue_request.get(InboxCircuitBreaker)
@@ -124,7 +124,18 @@ async def test_interrupted_setup(
                 text("UPDATE inbox_deliveries SET status='PROCESSING' WHERE id=:id"),
                 {"id": identity},
             )
-            if mode == "cancel":
+            if mode == "half_open":
+                for _ in range(breaker.settings.failure_threshold):
+                    with pytest.raises(DatabaseConnectionTimeoutException):
+                        await breaker.run(check)
+
+                assert breaker.state == CircuitState.OPEN
+                pause = await breaker.run(check)
+                assert isinstance(pause, CircuitBreakerSkipped)
+                await asyncio.sleep(pause.retry_after_seconds + 0.01)
+                probe.limit = 8
+
+            if mode in ("cancel", "half_open"):
                 async with asyncio.TaskGroup() as group:
                     task = group.create_task(breaker.run(check))
                     async with migration_engine.connect() as observer:
@@ -136,6 +147,13 @@ async def test_interrupted_setup(
                         ):
                             await observer.rollback()
                             await asyncio.sleep(0.02)
+
+                    if mode == "half_open":
+                        assert breaker.state == CircuitState.HALF_OPEN
+                        assert isinstance(
+                            await breaker.run(check), CircuitBreakerSkipped
+                        )
+                        assert breaker.probes == 1
 
                     task.cancel()
                     with pytest.raises(asyncio.CancelledError):
@@ -168,6 +186,8 @@ async def test_interrupted_setup(
             probe.blocked = False
             assert await breaker.run(check) == 1
             assert breaker.state == CircuitState.CLOSED
+            if mode == "half_open":
+                assert breaker.openings == 1 and breaker.probes == 2
 
             async with AsyncExitStack() as stack:
                 for _ in range(3):
