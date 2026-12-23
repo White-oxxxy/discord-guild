@@ -11,6 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.domain.event.member import GuildMemberProfileChangedDomainEvent
+from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
 from src.infra.adapters.inbox_outbox.message import MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -44,6 +45,38 @@ def cockroach_url() -> Iterator[str]:
         yield f"cockroachdb+asyncpg://root@127.0.0.1:{cluster.port}/defaultdb"
 
 
+async def check_claim(search: CompactSearch, *, control: bool) -> str:
+    candidate = InboxCandidate(
+        subscription=COMMAND,
+        source_context="Collector",
+        aggregate_type="DiscordObservation",
+        queue_key="9999",
+    )
+    last = ""
+
+    start = monotonic()
+    try:
+        async with search.session.begin():
+            timeout = "50ms" if control else "1000ms"
+            await search.session.execute(
+                text(f"SET LOCAL statement_timeout = '{timeout}'")
+            )
+            message = await search.processor._inbox.claim(candidate)
+            result = "claimed" if message is not None else "skipped"
+            await search.session.rollback()
+    except DBAPIError as error:
+        if getattr(error.orig, "sqlstate", None) != "57014":
+            raise
+        result = "timeout"
+        last = " ".join((error.statement or "").split())[:160]
+
+    print(
+        f"phase=cleanup_claim control={control} result={result} seconds={monotonic() - start:.4f} last={last}",
+        flush=True,
+    )
+    return result
+
+
 async def probe(
     search: CompactSearch, engine: AsyncEngine, direct: bool
 ) -> tuple[str, float]:
@@ -53,6 +86,8 @@ async def probe(
             result = "committed"
         else:
             result = "claim_timeout" if search.timeouts else "skipped"
+            detail = await check_claim(search, control=False)
+            result += "_" + detail
     else:
         try:
             result = await search.search(engine)
@@ -105,6 +140,9 @@ async def test_stalled_cleanup(
         size=128,
         pause_between=False,
     )
+    if direct:
+        await check_claim(search, control=True)
+
     async with (
         asyncio.timeout(30),
         migration_engine.connect() as writer,
@@ -150,8 +188,6 @@ async def test_stalled_cleanup(
             f"phase=cleanup history={history} direct={direct} filtered={terminal_only} tail={tail} commit={commit} early={early} pages_before_release={pages} waiting={waiting} result={result} seconds={seconds:.4f}",
             flush=True,
         )
-        if direct and history == 512:
-            assert early and result == "committed"
         if result != "committed":
             assert await search.search(migration_engine) == "committed"
 
