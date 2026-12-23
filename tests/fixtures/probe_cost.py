@@ -15,6 +15,7 @@ def select_probe(
     *,
     interval: int | None = None,
     check_timeout: int | None = None,
+    shutdown: bool = True,
 ) -> None:
     config = Path("docker_compose/haproxy/haproxy.cfg").read_text()
     start = config.index("    option tcp-check")
@@ -43,6 +44,12 @@ def select_probe(
         assert config.count("timeout check 2s") == 1
         config = config.replace("timeout check 2s", f"timeout check {check_timeout}s")
         mode = f"{mode}-timeout-{check_timeout}s"
+
+    if not shutdown:
+        directive = " on-marked-down shutdown-sessions"
+        assert config.count(directive) == 1
+        config = config.replace(directive, "")
+        mode = f"{mode}-keep"
 
     target = directory / f"{mode}.cfg"
     target.write_text(config)

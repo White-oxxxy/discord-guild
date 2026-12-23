@@ -581,3 +581,119 @@ async def test_delayed_gateway(
             assert not transitions
 
     await asyncio.to_thread(_wait_for_routes, sql_cluster)
+
+
+async def _finish_transaction(conn: asyncpg.Connection, key: int) -> tuple[str, float]:
+    start = monotonic()
+    try:
+        assert (
+            await conn.fetchval(
+                "UPDATE session_probe SET n = n + 1 WHERE id = $1 RETURNING n",
+                key,
+                timeout=10,
+            )
+            == 1
+        )
+        await conn.execute("COMMIT", timeout=10)
+        result = "committed"
+    except TimeoutError:
+        result = "timeout"
+    except (asyncpg.ConnectionDoesNotExistError, ConnectionError):
+        result = "disconnected"
+
+    return result, round(monotonic() - start, 3)
+
+
+@pytest.mark.skipif(
+    os.getenv("GUILD_CRDB_SESSIONS") != "1",
+    reason="Run with just load-crdb-sessions",
+)
+@pytest.mark.parametrize("shutdown", [True, False])
+@pytest.mark.parametrize("delayed", [True, False])
+async def test_gateway_sessions(
+    sql_cluster: SqlCluster, tmp_path: Path, shutdown: bool, delayed: bool
+) -> None:
+    select_probe(sql_cluster, tmp_path, "combined", check_timeout=1, shutdown=shutdown)
+    await asyncio.to_thread(_wait_for_routes, sql_cluster)
+    async with AsyncExitStack() as stack:
+        connections = []
+        slow = set()
+        for key in range(12):
+            conn = await _connect(sql_cluster)
+            stack.callback(conn.terminate)
+            connections.append(conn)
+            if await _gateway(conn) == "crdb-3":
+                slow.add(key)
+
+        assert len(slow) == 4
+        observer = connections[next(i for i in range(12) if i not in slow)]
+        await observer.execute(
+            "CREATE TABLE session_probe (id INT PRIMARY KEY, n INT NOT NULL)"
+        )
+        await observer.execute(
+            "INSERT INTO session_probe SELECT i, 0 FROM generate_series(0, 11) AS t(i)"
+        )
+        for key, conn in enumerate(connections):
+            await conn.execute("BEGIN")
+            assert (
+                await conn.fetchval(
+                    "SELECT n FROM session_probe WHERE id = $1 FOR UPDATE",
+                    key,
+                    timeout=5,
+                )
+                == 0
+            )
+
+        before = _compose(sql_cluster.project, "logs", "--no-color", "haproxy")
+        with (
+            delayed_sql_responses(sql_cluster, "crdb-3", 1300)
+            if delayed
+            else unavailable_sql_port(sql_cluster, mode="stall")
+        ):
+            start = monotonic()
+            async with asyncio.TaskGroup() as tasks:
+                writers = [
+                    tasks.create_task(_finish_transaction(conn, i))
+                    for i, conn in enumerate(connections)
+                ]
+                await asyncio.to_thread(_wait_for_gateway, sql_cluster, "DOWN", before)
+                down = monotonic() - start
+                routes = await _routes(sql_cluster)
+
+            results = [task.result() for task in writers]
+            assert routes == {"crdb-1", "crdb-2"}
+            assert all(
+                status == "committed"
+                for i, (status, _) in enumerate(results)
+                if i not in slow
+            )
+            locks = await observer.fetchval(
+                "SELECT count(*) FROM crdb_internal.cluster_locks "
+                "WHERE table_name = 'session_probe' AND granted",
+                timeout=5,
+            )
+            print(
+                f"phase=sql_sessions shutdown={shutdown} delayed={delayed} down={down:.3f} "
+                f"slow={[results[i] for i in sorted(slow)]} locks={locks} routes={sorted(routes)}",
+                flush=True,
+            )
+            for i in slow:
+                connections[i].terminate()
+
+            rows = await observer.fetch(
+                "SELECT id, n FROM session_probe FOR UPDATE", timeout=10
+            )
+            assert len(rows) == 12
+            for row in rows:
+                assert row["n"] == int(
+                    row["id"] not in slow or (delayed and not shutdown)
+                )
+
+            during = _compose(sql_cluster.project, "logs", "--no-color", "haproxy")
+            assert gateway_transitions(during[len(before) :]) == [("crdb-3", "DOWN")]
+
+        await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
+        expected = "disconnected" if shutdown else "committed" if delayed else "timeout"
+        assert all(results[i][0] == expected for i in slow)
+
+    await asyncio.to_thread(_wait_for_routes, sql_cluster)

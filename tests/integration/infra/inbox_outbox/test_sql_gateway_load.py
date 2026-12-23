@@ -40,8 +40,28 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(
+    params=(
+        [(True, True), (False, True), (True, False), (False, False)]
+        if os.getenv("GUILD_CRDB_SESSIONS") == "1"
+        else [None]
+    ),
+)
+def session_case(request: pytest.FixtureRequest) -> tuple[bool, bool] | None:
+    return request.param
+
+
 @pytest.fixture
-def cockroach_url(sql_cluster: SqlCluster, tmp_path: Path) -> str:
+def cockroach_url(
+    sql_cluster: SqlCluster, tmp_path: Path, session_case: tuple[bool, bool] | None
+) -> str:
+    if session_case is not None:
+        shutdown, delayed = session_case
+        print(f"phase=commit_case shutdown={shutdown} delayed={delayed}", flush=True)
+        select_probe(
+            sql_cluster, tmp_path, "combined", check_timeout=1, shutdown=shutdown
+        )
+
     if (
         os.getenv("GUILD_CRDB_PROBE_TIMEOUTS") == "1"
         or os.getenv("GUILD_CRDB_DELAY") == "1"
@@ -57,6 +77,7 @@ def cockroach_url(sql_cluster: SqlCluster, tmp_path: Path) -> str:
 )
 async def test_gateway_loss_at_commit(
     committed: bool,
+    session_case: tuple[bool, bool] | None,
     fault: Literal["kill", "drop", "stall"],
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
@@ -137,20 +158,34 @@ async def test_gateway_loss_at_commit(
         try:
             with (
                 delayed_sql_responses(sql_cluster, gateway, 4500)
-                if fault == "stall" and os.getenv("GUILD_CRDB_DELAY") == "1"
+                if fault == "stall"
+                and (
+                    os.getenv("GUILD_CRDB_DELAY") == "1"
+                    or (session_case is not None and session_case[1])
+                )
                 else unavailable_sql_port(sql_cluster, host=gateway, mode=fault)
             ):
-                await execute(connection, query, *args, timeout=timeout)
+                response = await execute(connection, query, *args, timeout=timeout)
         except (TimeoutError, ConnectionDoesNotExistError, ConnectionError) as error:
             print(
                 f"phase=commit_{fault} error={type(error).__name__} elapsed={perf_counter() - start:.3f}",
                 flush=True,
             )
+            if session_case is not None:
+                assert session_case != (False, True)
+                assert isinstance(error, TimeoutError) == (not session_case[0])
             interrupted.set()
             await checked.wait()
             raise
 
-        pytest.fail("Expected COMMIT to lose the SQL connection or its response")
+        assert session_case == (False, True)
+        print(
+            f"phase=commit_delayed response={response} elapsed={perf_counter() - start:.3f}",
+            flush=True,
+        )
+        interrupted.set()
+        await checked.wait()
+        return response
 
     async def interrupt(
         self: SQLAlchemyInboxAdapter, event_id: UUID, *, subscription: InboxSubscription
