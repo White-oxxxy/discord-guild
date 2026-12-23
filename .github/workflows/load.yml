@@ -22,6 +22,7 @@ on:
           - load-crdb-recovery
           - load-crdb-isolation
           - load-crdb-indexes
+          - load-crdb-candidates
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog

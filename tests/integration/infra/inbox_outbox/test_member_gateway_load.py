@@ -31,6 +31,11 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
+from tests.fixtures.member_candidates import (
+    CandidateSearch,
+    prepare_candidates,
+    read_candidates,
+)
 from tests.fixtures.member_isolation import MemberIsolationTrace, isolated_events
 from tests.fixtures.member_recovery import MemberRecoveryTrace
 from tests.fixtures.sql_cluster import SqlCluster
@@ -108,25 +113,36 @@ async def _verify_history(
         ) + 4 * len(guilds)
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "control",
-        "lock",
-        "processing",
-        "written",
-        "drop",
-        "written",
-        "processing",
-        "lock",
-        "drop",
-    ]
-    if os.getenv("GUILD_CRDB_ISOLATION") == "1"
-    else ["control", "drop", "probe", "limited", "drop", "limited", "control"]
-    if os.getenv("GUILD_CRDB_RECOVERY") == "1"
-    else ["short", "slow", "drop", "stall"],
-)
+def _scenarios() -> list[tuple[str, str]]:
+    if os.getenv("GUILD_CRDB_CANDIDATES") == "1":
+        return [
+            ("written", mode)
+            for mode in ("direct", "known", "page", "snapshot", "snapshot", "known")
+        ]
+
+    if os.getenv("GUILD_CRDB_ISOLATION") == "1":
+        faults = [
+            "control",
+            "lock",
+            "processing",
+            "written",
+            "drop",
+            "written",
+            "processing",
+            "lock",
+            "drop",
+        ]
+    elif os.getenv("GUILD_CRDB_RECOVERY") == "1":
+        faults = ["control", "drop", "probe", "limited", "drop", "limited", "control"]
+    else:
+        faults = ["short", "slow", "drop", "stall"]
+
+    return [(fault, "default") for fault in faults]
+
+
+@pytest.mark.parametrize(("fault", "search"), _scenarios())
 async def test_member_gateway(
+    search: CandidateSearch,
     fault: Literal[
         "short",
         "slow",
@@ -148,7 +164,7 @@ async def test_member_gateway(
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
     isolation = None
-    if os.getenv("GUILD_CRDB_ISOLATION") == "1":
+    if search != "default" or os.getenv("GUILD_CRDB_ISOLATION") == "1":
         events = isolated_events(member_observed)
         isolation = MemberIsolationTrace()
         isolation.install(monkeypatch, events, fault)
@@ -167,6 +183,9 @@ async def test_member_gateway(
     async with session.begin():
         for item in events:
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
+
+    if search != "default":
+        await asyncio.sleep(1.2)
 
     target = events[0 if isolation else 9].event_id
     trace = MemberRecoveryTrace() if os.getenv("GUILD_CRDB_RECOVERY") == "1" else None
@@ -233,6 +252,7 @@ async def test_member_gateway(
                     isolation.start()
                     if fault == "written":
                         await asyncio.sleep(4)
+                        isolation.trace.record("released")
                 outcome = await execute(connection, query, *args, timeout=timeout)
                 return outcome
         except (ConnectionDoesNotExistError, ConnectionError, TimeoutError) as error:
@@ -258,7 +278,8 @@ async def test_member_gateway(
         port=sql_cluster.port,
     )
     stop = asyncio.Event()
-    barrier = asyncio.Barrier(3)
+    workers = 3 if search == "default" else 2
+    barrier = asyncio.Barrier(workers)
 
     async def run(index: int) -> None:
         engine = CockroachEngineFactory(_settings=settings).create()
@@ -268,10 +289,22 @@ async def test_member_gateway(
             isolation.trace.track_pool(engine, monkeypatch)
         try:
             async with create_container(engine_provider(engine)) as app:
+                known = None
+                if search == "known" and index:
+                    known = await read_candidates(app, historical=False)
+                    assert [key.queue_key for _, key in known.heads] == [
+                        "11",
+                        "12",
+                        "13",
+                    ]
+
                 await barrier.wait()
                 if isolation is not None and index:
                     await isolation.ready.wait()
                     isolation.trace.record(f"runner_{index}")
+                    if search != "default":
+                        await prepare_candidates(app, search, isolation.trace, known)
+
                 await InboxRunner(app=app, settings=inbox_settings()).run(stop)
         finally:
             await engine.dispose()
@@ -288,7 +321,7 @@ async def test_member_gateway(
 
     retry = TransactionRetry()
     async with asyncio.timeout(120), asyncio.TaskGroup() as group:
-        for index in range(3):
+        for index in range(workers):
             group.create_task(run(index))
         await finished.wait()
         assert outcome
@@ -311,7 +344,17 @@ async def test_member_gateway(
         stop.set()
 
     if isolation is not None:
+        if search != "default":
+            print(f"phase=candidate_search search={search}", flush=True)
+
         isolation.report(events)
+        if search != "default":
+            times = isolation.trace.milestones
+            assert times["runner_1"] < times["released"]
+            if search == "known":
+                assert times["12_add"] < times["released"]
+                assert times["13_add"] < times["released"]
+
         if fault in ("lock", "processing"):
             times = isolation.trace.milestones
             assert (
