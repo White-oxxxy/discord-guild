@@ -30,14 +30,19 @@ def _rollup(path: Path) -> str:
         )
 
 
-def sample_process(pid: int, proc: Path, cgroups: Path) -> dict[str, object]:
+def process_group(pid: int, proc: Path, cgroups: Path) -> Path:
     process = proc / str(pid)
     assert (process / "comm").read_text().strip() == "cockroach"
 
     group = (process / "cgroup").read_text().splitlines()
     relative = next(line[4:] for line in group if line.startswith("0::/"))
     assert relative and ".." not in Path(relative).parts
-    directory = cgroups / relative
+    return cgroups / relative
+
+
+def sample_process(pid: int, proc: Path, cgroups: Path) -> dict[str, object]:
+    directory = process_group(pid, proc, cgroups)
+    process = proc / str(pid)
 
     return {
         "sampled_at": datetime.now(UTC).isoformat(),
@@ -65,7 +70,7 @@ def sample_process(pid: int, proc: Path, cgroups: Path) -> dict[str, object]:
     }
 
 
-def sample_nodes(project: str) -> dict[str, dict[str, object]]:
+def node_pids(project: str) -> dict[str, int]:
     hosts = ("crdb-1", "crdb-2", "crdb-3")
     output = subprocess.check_output(
         [
@@ -81,7 +86,11 @@ def sample_nodes(project: str) -> dict[str, dict[str, object]]:
     processes = dict(line.split() for line in output.splitlines())
     assert processes.keys() == set(hosts)
 
+    return {host: int(pid) for host, pid in processes.items()}
+
+
+def sample_nodes(project: str) -> dict[str, dict[str, object]]:
     return {
-        host: sample_process(int(pid), Path("/proc"), Path("/sys/fs/cgroup"))
-        for host, pid in processes.items()
+        host: sample_process(pid, Path("/proc"), Path("/sys/fs/cgroup"))
+        for host, pid in node_pids(project).items()
     }

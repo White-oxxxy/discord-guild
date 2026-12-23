@@ -160,5 +160,8 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-crdb-healthcheck: _stand-host
+    GUILD_CRDB_HEALTHCHECK=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_healthcheck_load.py
+
 load-crdb-gc: _stand-host
     GUILD_GC_CONTROL=1 just load-mixed
