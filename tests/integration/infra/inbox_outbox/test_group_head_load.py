@@ -8,7 +8,14 @@ from uuid import UUID
 import pytest
 from dishka import AsyncContainer
 from sqlalchemy import select, text
-from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    create_async_engine,
+)
+from sqlalchemy.pool import NullPool
 
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
@@ -53,6 +60,49 @@ async def measure_head(
         result = await reader.exec_driver_sql("EXPLAIN " + sql, params)
         plan = " ".join(result.scalars())
     print(f"phase=head {label} ms={samples} plan={plan}", flush=True)
+
+
+async def cold_head(
+    engine: AsyncEngine, query: Query, expected: UUID, phase: str
+) -> None:
+    cold = create_async_engine(engine.url, poolclass=NullPool)
+    try:
+        for limit in (500, 50):
+            for warm in ("none", "text", "enum"):
+                async with cold.connect() as conn:
+                    async with conn.begin():
+                        start = monotonic()
+                        if warm == "enum":
+                            await conn.exec_driver_sql(
+                                "SELECT $1::inbox_message_status", ("PENDING",)
+                            )
+                        elif warm == "text":
+                            await conn.exec_driver_sql(
+                                "SELECT $1::VARCHAR", ("PENDING",)
+                            )
+                        setup = monotonic() - start
+
+                    samples = []
+                    for _ in range(3):
+                        try:
+                            async with conn.begin():
+                                await conn.execute(
+                                    text(f"SET LOCAL statement_timeout='{limit}ms'")
+                                )
+                                start = monotonic()
+                                result = await conn.exec_driver_sql(*query)
+                                samples.append(round((monotonic() - start) * 1000, 1))
+                                assert result.scalar_one() == expected
+                        except DBAPIError as error:
+                            if getattr(error.orig, "sqlstate", None) != "57014":
+                                raise
+                            samples.append("timeout")
+                    print(
+                        f"phase=cold state={phase} limit={limit} warm={warm} setup_ms={1000 * setup:.1f} ms={samples}",
+                        flush=True,
+                    )
+    finally:
+        await cold.dispose()
 
 
 @pytest.mark.parametrize("history", [1, 512])
@@ -113,6 +163,11 @@ async def test_head_plan(
                 assert await retire_ids(writer, ids) == history
             if phase == "after":
                 await writer.rollback()
+
+            if phase in ("before", "cleanup"):
+                await cold_head(
+                    migration_engine, original, expected, f"{phase} history={history}"
+                )
 
             for name, query in (
                 ("adapter", original),
