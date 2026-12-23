@@ -31,6 +31,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
+from tests.fixtures.member_isolation import MemberIsolationTrace, isolated_events
 from tests.fixtures.member_recovery import MemberRecoveryTrace
 from tests.fixtures.sql_cluster import SqlCluster
 from tests.fixtures.sql_outage import delayed_sql_responses, unavailable_sql_port
@@ -58,7 +59,8 @@ async def _verify_history(
         assert {row.event_id for row in deliveries} == {
             item.event_id for item in events
         }
-        assert len({row.queue_key for row in deliveries}) == 1
+        guilds = {item.guild_id for item in events}
+        assert {row.queue_key for row in deliveries} == guilds
         assert all(
             row.status == MessageStatus.PROCESSED and row.failure_count == 0
             for row in deliveries
@@ -74,10 +76,6 @@ async def _verify_history(
                 .order_by(DomainEventModel.aggregate_version)
             )
         ).all()
-        assert [row.observation_id for row in changes] == [
-            item.observation_id for item in events
-        ]
-        assert len({row.aggregate_id for row in changes}) == 1
         snapshots = (
             await session.scalars(
                 select(OutboxMessageModel)
@@ -85,27 +83,51 @@ async def _verify_history(
                 .order_by(OutboxMessageModel.aggregate_version)
             )
         ).all()
-        assert [row.aggregate_version for row in snapshots] == [
-            row.aggregate_version for row in changes
-        ]
-        assert [row.payload["nickname"] for row in snapshots] == [
-            "Alice",
-            *[f"member-{i}" for i in range(1, len(events))],
-        ]
-        assert (
-            await session.scalar(select(func.count(OutboxMessageModel.id)))
-            == len(events) + 4
-        )
+        assert len(changes) == len(snapshots) == len(events)
+        assert len({row.aggregate_id for row in changes}) == len(guilds)
+
+        for guild in guilds:
+            expected = [
+                item.observation_id for item in events if item.guild_id == guild
+            ]
+            history = [row for row in changes if row.observation_id in expected]
+            published = [row for row in snapshots if row.payload["guild_id"] == guild]
+
+            assert [row.observation_id for row in history] == expected
+            assert len({row.aggregate_id for row in history}) == 1
+            assert [row.aggregate_version for row in published] == [
+                row.aggregate_version for row in history
+            ]
+            assert [row.payload["nickname"] for row in published] == [
+                "Alice",
+                *[f"member-{i}" for i in range(1, len(expected))],
+            ]
+
+        assert await session.scalar(select(func.count(OutboxMessageModel.id))) == len(
+            events
+        ) + 4 * len(guilds)
 
 
 @pytest.mark.parametrize(
     "fault",
-    ["control", "drop", "probe", "limited", "drop", "limited", "control"]
+    ["control", "lock", "written", "drop", "written", "lock", "drop"]
+    if os.getenv("GUILD_CRDB_ISOLATION") == "1"
+    else ["control", "drop", "probe", "limited", "drop", "limited", "control"]
     if os.getenv("GUILD_CRDB_RECOVERY") == "1"
     else ["short", "slow", "drop", "stall"],
 )
 async def test_member_gateway(
-    fault: Literal["short", "slow", "drop", "stall", "control", "probe", "limited"],
+    fault: Literal[
+        "short",
+        "slow",
+        "drop",
+        "stall",
+        "control",
+        "probe",
+        "limited",
+        "lock",
+        "written",
+    ],
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -114,22 +136,28 @@ async def test_member_gateway(
 ) -> None:
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
-    events = [member_observed]
-    for i in range(1, 24):
-        events.append(
-            replace(
-                member_update(events[-1]),
-                member_profile=ObservedMemberProfile(
-                    nickname=ObservedProfileText(value=f"member-{i}")
-                ),
+    isolation = None
+    if os.getenv("GUILD_CRDB_ISOLATION") == "1":
+        events = isolated_events(member_observed)
+        isolation = MemberIsolationTrace()
+        isolation.install(monkeypatch, events, fault)
+    else:
+        events = [member_observed]
+        for i in range(1, 24):
+            events.append(
+                replace(
+                    member_update(events[-1]),
+                    member_profile=ObservedMemberProfile(
+                        nickname=ObservedProfileText(value=f"member-{i}")
+                    ),
+                )
             )
-        )
 
     async with session.begin():
         for item in events:
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
-    target = events[9].event_id
+    target = events[0 if isolation else 9].event_id
     trace = MemberRecoveryTrace() if os.getenv("GUILD_CRDB_RECOVERY") == "1" else None
     if trace is not None:
         await trace.track_claims(session, target, monkeypatch)
@@ -177,7 +205,7 @@ async def test_member_gateway(
 
         selected = None
         start = monotonic()
-        if fault == "control":
+        if fault in ("control", "lock", "written"):
             outage = nullcontext()
         elif fault in ("short", "slow"):
             outage = delayed_sql_responses(
@@ -190,6 +218,10 @@ async def test_member_gateway(
 
         try:
             with outage:
+                if isolation is not None:
+                    isolation.start()
+                    if fault == "written":
+                        await asyncio.sleep(4)
                 outcome = await execute(connection, query, *args, timeout=timeout)
                 return outcome
         except (ConnectionDoesNotExistError, ConnectionError, TimeoutError) as error:
@@ -200,6 +232,8 @@ async def test_member_gateway(
                 f"phase=member_commit fault={fault} host={gateway} outcome={outcome} seconds={monotonic() - start:.3f}",
                 flush=True,
             )
+            if isolation is not None:
+                isolation.trace.record("commit_result")
             if trace is not None:
                 trace.origin = monotonic()
             finished.set()
@@ -215,13 +249,18 @@ async def test_member_gateway(
     stop = asyncio.Event()
     barrier = asyncio.Barrier(3)
 
-    async def run() -> None:
+    async def run(index: int) -> None:
         engine = CockroachEngineFactory(_settings=settings).create()
         if trace is not None:
             trace.track_pool(engine, monkeypatch)
+        if isolation is not None:
+            isolation.trace.track_pool(engine, monkeypatch)
         try:
             async with create_container(engine_provider(engine)) as app:
                 await barrier.wait()
+                if isolation is not None and index:
+                    await isolation.ready.wait()
+                    isolation.trace.record(f"runner_{index}")
                 await InboxRunner(app=app, settings=inbox_settings()).run(stop)
         finally:
             await engine.dispose()
@@ -238,8 +277,8 @@ async def test_member_gateway(
 
     retry = TransactionRetry()
     async with asyncio.timeout(120), asyncio.TaskGroup() as group:
-        for _ in range(3):
-            group.create_task(run())
+        for index in range(3):
+            group.create_task(run(index))
         await finished.wait()
         assert outcome
         await migration_engine.dispose()
@@ -260,12 +299,16 @@ async def test_member_gateway(
             trace.record("drained")
         stop.set()
 
+    if isolation is not None:
+        isolation.report(events)
     if trace is not None:
         trace.report()
     print(
         f"phase=member_drain fault={fault} deliveries={completed} attempts={attempts[target]} total={attempts.total()} seconds={monotonic() - start:.3f}",
         flush=True,
     )
-    assert (outcome == "COMMIT") == (fault in ("control", "short", "slow"))
+    assert (outcome == "COMMIT") == (
+        fault in ("control", "short", "slow", "lock", "written")
+    )
     assert attempts[target] == (2 if fault in ("drop", "probe", "limited") else 1)
     await _verify_history(session, events)

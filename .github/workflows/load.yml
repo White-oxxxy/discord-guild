@@ -20,6 +20,7 @@ on:
           - load-crdb-sessions
           - load-crdb-member
           - load-crdb-recovery
+          - load-crdb-isolation
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
