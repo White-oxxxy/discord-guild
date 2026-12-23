@@ -12,6 +12,7 @@ import pytest
 from tests.fixtures.healthcheck import sample_healthcheck
 from tests.fixtures.node_memory import node_pids, process_group
 from tests.fixtures.sql_cluster import SqlCluster, _compose
+from tests.fixtures.sql_outage import unavailable_sql_port
 
 pytestmark = pytest.mark.skipif(
     os.getenv("GUILD_CRDB_HEALTHCHECK") != "1",
@@ -43,7 +44,7 @@ def test_before_init() -> None:
         _compose(project, "down", "--volumes")
 
 
-async def _check_sql(cluster: SqlCluster) -> None:
+async def _check_sql(cluster: SqlCluster) -> str:
     connection = await asyncpg.connect(
         host="127.0.0.1",
         port=cluster.port,
@@ -54,6 +55,13 @@ async def _check_sql(cluster: SqlCluster) -> None:
     )
     try:
         assert await connection.fetchval("SELECT 1", timeout=5) == 1
+        return str(
+            await connection.fetchval(
+                "SELECT split_part(address, ':', 1) FROM crdb_internal.gossip_nodes "
+                "WHERE node_id = crdb_internal.node_id()",
+                timeout=5,
+            )
+        )
     finally:
         await connection.close(timeout=5)
 
@@ -152,3 +160,51 @@ def test_healthcheck_memory(sql_cluster: SqlCluster) -> None:
     asyncio.run(_check_sql(sql_cluster))
     _measure_memory(sql_cluster)
     _check_drain_and_recovery(sql_cluster)
+
+
+async def _routes(cluster: SqlCluster) -> set[str]:
+    return {await _check_sql(cluster) for _ in range(9)}
+
+
+def _wait_for_gateway(cluster: SqlCluster, state: str, previous: str) -> None:
+    for _ in range(40):
+        logs = _compose(cluster.project, "logs", "--no-color", "haproxy")
+        if f"Server cockroach/crdb-3 is {state}" in logs[len(previous) :]:
+            return
+        sleep(0.25)
+
+    pytest.fail(f"Gateway did not transition to {state}")
+
+
+def test_sql_port_outage(sql_cluster: SqlCluster) -> None:
+    project = sql_cluster.project
+    all_nodes = {"crdb-1", "crdb-2", "crdb-3"}
+    assert asyncio.run(_routes(sql_cluster)) == all_nodes
+
+    before = _compose(project, "logs", "--no-color", "haproxy")
+    with unavailable_sql_port(sql_cluster):
+        start = monotonic()
+        _wait_for_gateway(sql_cluster, "DOWN", before)
+        elapsed = monotonic() - start
+        _compose(
+            project,
+            "exec",
+            "-T",
+            "haproxy",
+            "wget",
+            "-qO-",
+            "-T",
+            "2",
+            "http://crdb-3:8080/health?ready=1",
+        )
+        assert asyncio.run(_routes(sql_cluster)) == {"crdb-1", "crdb-2"}
+        during = _compose(project, "logs", "--no-color", "haproxy")
+
+    start = monotonic()
+    _wait_for_gateway(sql_cluster, "UP", during)
+    recovery = monotonic() - start
+    assert asyncio.run(_routes(sql_cluster)) == all_nodes
+    print(
+        f"phase=sql_outage down_seconds={elapsed:.3f} up_seconds={recovery:.3f}",
+        flush=True,
+    )
