@@ -1,6 +1,7 @@
 import asyncio
 import os
 from collections import Counter
+from contextlib import nullcontext
 from dataclasses import replace
 from time import monotonic
 from typing import Literal
@@ -29,6 +30,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
+from tests.fixtures.member_recovery import MemberRecoveryTrace
 from tests.fixtures.sql_cluster import SqlCluster
 from tests.fixtures.sql_outage import delayed_sql_responses, unavailable_sql_port
 from tests.ioc.database import engine_provider, inbox_settings
@@ -95,9 +97,14 @@ async def _verify_history(
         )
 
 
-@pytest.mark.parametrize("fault", ["short", "slow", "drop", "stall"])
+@pytest.mark.parametrize(
+    "fault",
+    ["control", "drop", "probe", "drop", "control"]
+    if os.getenv("GUILD_CRDB_RECOVERY") == "1"
+    else ["short", "slow", "drop", "stall"],
+)
 async def test_member_gateway(
-    fault: Literal["short", "slow", "drop", "stall"],
+    fault: Literal["short", "slow", "drop", "stall", "control", "probe"],
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -122,6 +129,10 @@ async def test_member_gateway(
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
     target = events[9].event_id
+    trace = MemberRecoveryTrace() if os.getenv("GUILD_CRDB_RECOVERY") == "1" else None
+    if trace is not None:
+        await trace.track_claims(session, target, monkeypatch)
+
     mark = SQLAlchemyInboxAdapter.mark_as_processed
     execute = Connection.execute
     selected: object | None = None
@@ -139,6 +150,12 @@ async def test_member_gateway(
         if event_id != target or attempts[event_id] != 1:
             return
 
+        if trace is not None:
+            try:
+                await trace.label(self._session)
+            except Exception:
+                finished.set()
+                raise
         gateway = str(
             await self._session.scalar(
                 text(
@@ -159,14 +176,19 @@ async def test_member_gateway(
 
         selected = None
         start = monotonic()
+        if fault == "control":
+            outage = nullcontext()
+        elif fault in ("short", "slow"):
+            outage = delayed_sql_responses(
+                sql_cluster, gateway, 1300 if fault == "short" else 4500
+            )
+        else:
+            outage = unavailable_sql_port(
+                sql_cluster, host=gateway, mode="stall" if fault == "stall" else "drop"
+            )
+
         try:
-            with (
-                unavailable_sql_port(sql_cluster, host=gateway, mode=fault)
-                if fault in ("drop", "stall")
-                else delayed_sql_responses(
-                    sql_cluster, gateway, 1300 if fault == "short" else 4500
-                )
-            ):
+            with outage:
                 outcome = await execute(connection, query, *args, timeout=timeout)
                 return outcome
         except (ConnectionDoesNotExistError, ConnectionError, TimeoutError) as error:
@@ -177,6 +199,8 @@ async def test_member_gateway(
                 f"phase=member_commit fault={fault} host={gateway} outcome={outcome} seconds={monotonic() - start:.3f}",
                 flush=True,
             )
+            if trace is not None:
+                trace.origin = monotonic()
             finished.set()
 
     monkeypatch.setattr(SQLAlchemyInboxAdapter, "mark_as_processed", identify)
@@ -192,6 +216,8 @@ async def test_member_gateway(
 
     async def run() -> None:
         engine = CockroachEngineFactory(_settings=settings).create()
+        if trace is not None:
+            trace.track_pool(engine, monkeypatch)
         try:
             async with create_container(engine_provider(engine)) as app:
                 await barrier.wait()
@@ -203,8 +229,14 @@ async def test_member_gateway(
         for _ in range(3):
             group.create_task(run())
         await finished.wait()
+        assert outcome
         await migration_engine.dispose()
         start = monotonic()
+        if trace is not None:
+            trace.record("disposed")
+            group.create_task(trace.watch(migration_engine, stop))
+            if fault == "probe":
+                group.create_task(trace.check_lock(migration_engine))
         while True:
             async with session.begin():
                 completed = await session.scalar(
@@ -212,16 +244,21 @@ async def test_member_gateway(
                         InboxDeliveryModel.status == MessageStatus.PROCESSED
                     )
                 )
+            if trace is not None and completed is not None and completed >= 10:
+                trace.record("target_visible")
             if completed == len(events):
                 break
             await asyncio.sleep(0.1)
+        if trace is not None:
+            trace.record("drained")
         stop.set()
 
+    if trace is not None:
+        trace.report()
     print(
         f"phase=member_drain fault={fault} deliveries={completed} attempts={attempts[target]} total={attempts.total()} seconds={monotonic() - start:.3f}",
         flush=True,
     )
-    assert (outcome == "COMMIT") == (fault in ("short", "slow"))
-    assert outcome
-    assert attempts[target] == (2 if fault == "drop" else 1)
+    assert (outcome == "COMMIT") == (fault in ("control", "short", "slow"))
+    assert attempts[target] == (2 if fault in ("drop", "probe") else 1)
     await _verify_history(session, events)

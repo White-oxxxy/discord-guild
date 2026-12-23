@@ -19,6 +19,7 @@ on:
           - load-crdb-delay
           - load-crdb-sessions
           - load-crdb-member
+          - load-crdb-recovery
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
