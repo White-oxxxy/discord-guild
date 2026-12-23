@@ -20,6 +20,7 @@ from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxP
 from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.config_loader import load_config
 from src.infra.db.settings import CockroachSettings
+from tests.factories.reconnect_jitter import observe_recovery
 
 
 async def run(path: Path, *, mode: str) -> None:
@@ -75,7 +76,11 @@ async def run(path: Path, *, mode: str) -> None:
                 print("connected", monotonic(), file=trace)
 
             runner = InboxRunner(app=app, settings=await app.get(InboxSettings))
-            await runner.run(stop)
+            if mode in ("baseline", "jitter"):
+                with observe_recovery(engine, trace, mode=mode, seed=int(sys.argv[3])):
+                    await runner.run(stop)
+            else:
+                await runner.run(stop)
 
 
 if __name__ == "__main__":

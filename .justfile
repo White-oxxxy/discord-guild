@@ -163,6 +163,9 @@ load-crdb-memory: _stand-host
 load-crdb-fallback: _stand-host
     GUILD_CRDB_FALLBACK=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_fallback_load.py
 
+load-reconnect-jitter: _stand-host
+    GUILD_RECONNECT_JITTER=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_reconnect_jitter_load.py
+
 load-crdb-pool-recovery: _stand-host
     GUILD_CRDB_POOL_RECOVERY=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_recovery_load.py
 

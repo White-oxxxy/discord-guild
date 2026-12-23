@@ -54,6 +54,7 @@ on:
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
+          - load-reconnect-jitter
           - load
 
 permissions:
