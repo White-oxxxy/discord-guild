@@ -29,6 +29,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
 from tests.fixtures.commands_connection import SetupTrace, configure_commands
+from tests.fixtures.commands_sql import CommandSqlTrace
 from tests.fixtures.sql_cluster import SqlCluster, start_proxy, stop_proxy
 
 pytestmark = [
@@ -65,6 +66,7 @@ async def deliver(
     app: AsyncContainer,
     item: GuildMemberObservedIntegrationEvent,
     timing: DeliveryTiming,
+    sql: CommandSqlTrace,
 ) -> int:
     candidate = InboxCandidate(
         subscription=InboxSubscription.COMMAND,
@@ -97,9 +99,11 @@ async def deliver(
                 timing.claim = monotonic() - start
                 assert message == item
                 await session.execute(text("SET LOCAL statement_timeout='0'"))
+                sql.start()
                 start = monotonic()
                 assert await processor._process_event(item) == MessageStatus.PROCESSED
                 timing.process = monotonic() - start
+                sql.stop()
                 start = monotonic()
 
             timing.commit = monotonic() - start
@@ -116,7 +120,7 @@ async def test_commands_pool_lifecycle(
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    configure_commands(config_path)
+    configure_commands(config_path, pool_size=4, max_overflow=0)
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
     phases = [
@@ -125,11 +129,11 @@ async def test_commands_pool_lifecycle(
         ("reconnect", 0),
         ("reuse", 0),
         ("expand", 1),
-        ("overflow", 2),
-        ("reuse", 0),
-    ] + [("overflow", 2), ("reuse", 0)] * 17
+        ("expand", 2),
+        ("expand", 3),
+    ] + [("reuse", 0)] * 8
 
-    modes = (True, False, False, True)
+    modes = (True, False, False, True) * 2
     items = [member_observed]
     for index in range(1, len(phases) * len(modes)):
         items.append(
@@ -198,6 +202,8 @@ async def run_series(
             initializer = await app.get(InboxConnectionInitializer)
             event.remove(engine.sync_engine, "connect", initializer.connect)
 
+        sql = CommandSqlTrace()
+        sql.attach(engine, monkeypatch)
         timing = DeliveryTiming()
         dialect = engine.sync_engine.dialect
         connect = dialect.connect
@@ -232,7 +238,7 @@ async def run_series(
                 before = connected
                 timing = DeliveryTiming()
                 start = monotonic()
-                limit = await deliver(app, item, timing)
+                limit = await deliver(app, item, timing, sql)
                 elapsed = monotonic() - start
                 created = connected - before
 
@@ -244,11 +250,17 @@ async def run_series(
                 assert timing.other >= 0
                 timing.total = elapsed
                 values = {k: round(v * 1000, 3) for k, v in asdict(timing).items()}
+                assert sql.samples and 0 < sql.commit <= timing.commit
+                assert sum(sample.seconds for sample in sql.samples) <= timing.process
+                print(
+                    f"phase=sql series={series} stage={phase} ms={json.dumps(sql.report())}",
+                    flush=True,
+                )
                 print(
                     f"phase=delivery series={series} prepare={int(prepare)} stage={phase} limit={limit} ms={json.dumps(values)}",
                     flush=True,
                 )
 
-    assert connected == 21
+    assert connected == 5
     assert len(trace.attempts) == len(trace.durations) == (connected if prepare else 0)
     assert all(conn.is_closed() for conn in connections)

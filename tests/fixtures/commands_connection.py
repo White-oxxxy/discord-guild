@@ -9,7 +9,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 
-def configure_commands(path: Path) -> None:
+def configure_commands(
+    path: Path, *, pool_size: int = 2, max_overflow: int = 1
+) -> None:
     defaults = Path("config/config.toml").read_text()
     sections = (
         defaults[: defaults.index("[cockroach]")]
@@ -17,7 +19,7 @@ def configure_commands(path: Path) -> None:
     )
 
     with path.open("a") as config:
-        config.write("pool_size = 2\nmax_overflow = 1\n")
+        config.write(f"pool_size = {pool_size}\nmax_overflow = {max_overflow}\n")
         config.write(sections)
 
 
