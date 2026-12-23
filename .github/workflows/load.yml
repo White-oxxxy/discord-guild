@@ -26,6 +26,7 @@ on:
           - load-crdb-refill
           - load-crdb-groups
           - load-crdb-batch
+          - load-crdb-history
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog

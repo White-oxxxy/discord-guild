@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-crdb-history: _stand-host
+    GUILD_CRDB_HISTORY=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_history_load.py
+
 load-crdb-batch: _stand-host
     GUILD_CRDB_BATCH=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_search_load.py
 

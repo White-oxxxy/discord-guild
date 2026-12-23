@@ -2,7 +2,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from time import monotonic
-from typing import override
+from typing import ClassVar, override
 from uuid import UUID
 
 from sqlalchemy import event, func, or_, select, text
@@ -27,6 +27,7 @@ _SCAN = """
     kw_only=True,
 )
 class BatchGroupSearch(GroupSearch):
+    scan: ClassVar[str] = _SCAN
     size: int
     pause_between: bool
     rows: int = 0
@@ -37,7 +38,7 @@ class BatchGroupSearch(GroupSearch):
         async with self.session.begin():
             result = await self.session.execute(
                 text(
-                    _SCAN
+                    self.scan
                     + " ORDER BY queue_key DESC, event_created_at DESC, id DESC LIMIT 1"
                 )
             )
@@ -48,7 +49,8 @@ class BatchGroupSearch(GroupSearch):
         self, after: Position | None, end: Position, skip: bool
     ) -> tuple[list[str], Position | None, bool]:
         query = (
-            _SCAN + " AND (queue_key, event_created_at, id) <= (:last, :until, :end_id)"
+            self.scan
+            + " AND (queue_key, event_created_at, id) <= (:last, :until, :end_id)"
         )
         params: dict[str, object] = dict(
             last=end[0], until=end[1], end_id=end[2], size=self.size
