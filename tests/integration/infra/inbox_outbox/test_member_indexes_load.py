@@ -5,7 +5,7 @@ from uuid import UUID
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import event, select, text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, AsyncSession
 
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
@@ -15,6 +15,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.db.models.inbox import InboxDeliveryModel
+from tests.factories.inbox_query import Query, capture_head
 from tests.fixtures.member_isolation import isolated_events
 from tests.fixtures.sql_cluster import SqlCluster
 
@@ -25,44 +26,10 @@ pytestmark = [
     ),
 ]
 
-type Query = tuple[str, tuple[object, ...]]
-
 
 @pytest.fixture
 def cockroach_url(sql_cluster: SqlCluster) -> str:
     return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
-
-
-async def _capture(
-    session: AsyncSession, inbox: Inbox, candidate: InboxCandidate | None
-) -> Query:
-    queries: list[Query] = []
-
-    def record(
-        _connection: object,
-        _cursor: object,
-        sql: str,
-        params: tuple[object, ...],
-        *args: object,
-    ) -> None:
-        queries.append((sql, params))
-
-    async with session.begin():
-        connection = await session.connection()
-        event.listen(
-            connection.sync_connection, "before_cursor_execute", record, once=True
-        )
-        if candidate is None:
-            await inbox.try_first(subscription=InboxSubscription.COMMAND)
-        else:
-            await inbox.claim(candidate)
-
-        await session.rollback()
-
-    inbox.reset_selection()
-    sql, params = queries[0]
-    assert "inbox_deliveries" in sql and "ORDER BY" in sql and "FOR UPDATE" not in sql
-    return sql, params
 
 
 async def _read(
@@ -158,7 +125,7 @@ async def test_member_indexes(
         initial = (await session.execute(state)).all()
         assert [item.event_id for item in initial] == [item.event_id for item in events]
 
-    queries = {"first": await _capture(session, inbox, None)}
+    queries = {"first": await capture_head(session, inbox, None)}
     heads = {"first": initial[0].id}
     for name, index in (("same", 0), ("other", 2)):
         item = events[index]
@@ -168,7 +135,7 @@ async def test_member_indexes(
             aggregate_type=item.aggregate_type,
             queue_key=item.guild_id,
         )
-        queries[name] = await _capture(session, inbox, candidate)
+        queries[name] = await capture_head(session, inbox, candidate)
         heads[name] = initial[index].id
 
     async with migration_engine.connect() as connection:
