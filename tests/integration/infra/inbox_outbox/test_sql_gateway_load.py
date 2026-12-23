@@ -28,7 +28,7 @@ from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
 from tests.fixtures.probe_cost import select_probe
 from tests.fixtures.sql_cluster import SqlCluster, stop_gateway
-from tests.fixtures.sql_outage import unavailable_sql_port
+from tests.fixtures.sql_outage import delayed_sql_responses, unavailable_sql_port
 from tests.ioc.database import engine_provider, inbox_settings
 
 pytestmark = [
@@ -42,7 +42,10 @@ pytestmark = [
 
 @pytest.fixture
 def cockroach_url(sql_cluster: SqlCluster, tmp_path: Path) -> str:
-    if os.getenv("GUILD_CRDB_PROBE_TIMEOUTS") == "1":
+    if (
+        os.getenv("GUILD_CRDB_PROBE_TIMEOUTS") == "1"
+        or os.getenv("GUILD_CRDB_DELAY") == "1"
+    ):
         select_probe(sql_cluster, tmp_path, "combined", check_timeout=1)
 
     return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
@@ -132,7 +135,11 @@ async def test_gateway_loss_at_commit(
 
         start = perf_counter()
         try:
-            with unavailable_sql_port(sql_cluster, host=gateway, mode=fault):
+            with (
+                delayed_sql_responses(sql_cluster, gateway, 4500)
+                if fault == "stall" and os.getenv("GUILD_CRDB_DELAY") == "1"
+                else unavailable_sql_port(sql_cluster, host=gateway, mode=fault)
+            ):
                 await execute(connection, query, *args, timeout=timeout)
         except (TimeoutError, ConnectionDoesNotExistError, ConnectionError) as error:
             print(

@@ -15,7 +15,7 @@ from tests.fixtures.healthcheck import sample_healthcheck
 from tests.fixtures.node_memory import node_pids, process_group
 from tests.fixtures.probe_cost import measure_probe, select_probe
 from tests.fixtures.sql_cluster import SqlCluster, _compose
-from tests.fixtures.sql_outage import unavailable_sql_port
+from tests.fixtures.sql_outage import delayed_sql_responses, unavailable_sql_port
 
 pytestmark = pytest.mark.skipif(
     os.getenv("GUILD_CRDB_HEALTHCHECK") != "1",
@@ -469,3 +469,112 @@ def test_probe_timeouts(sql_cluster: SqlCluster, tmp_path: Path) -> None:
             asyncio.run(_check_silent_outage(sql_cluster, "drop"))
             sleep(delay)
             asyncio.run(_check_silent_outage(sql_cluster, "stall"))
+
+
+async def _delayed_writer(
+    conn: asyncpg.Connection, key: int, counts: list[int], stop: asyncio.Event
+) -> float | None:
+    try:
+        while not stop.is_set():
+            value = await conn.fetchval(
+                "UPDATE delay_writes SET n = n + 1 WHERE id = $1 RETURNING n",
+                key,
+                timeout=10,
+            )
+            counts[key] += 1
+            assert value == counts[key]
+    except (asyncpg.ConnectionDoesNotExistError, ConnectionError):
+        return monotonic()
+
+    return None
+
+
+@pytest.mark.skipif(
+    os.getenv("GUILD_CRDB_DELAY") != "1",
+    reason="Run with just load-crdb-delay",
+)
+@pytest.mark.parametrize("timeout", [1, 2])
+async def test_delayed_gateway(
+    sql_cluster: SqlCluster, tmp_path: Path, timeout: int
+) -> None:
+    select_probe(sql_cluster, tmp_path, "combined", check_timeout=timeout)
+    await asyncio.to_thread(_wait_for_routes, sql_cluster)
+    project = sql_cluster.project
+    async with AsyncExitStack() as stack:
+        connections = []
+        hosts = []
+        for _ in range(12):
+            conn = await _connect(sql_cluster)
+            stack.push_async_callback(conn.close, timeout=5)
+            connections.append(conn)
+            hosts.append(await _gateway(conn))
+
+        slow = {i for i, host in enumerate(hosts) if host == "crdb-3"}
+        assert len(slow) == 4
+        owner = connections[hosts.index("crdb-1")]
+        await owner.execute(
+            "CREATE TABLE delay_writes (id INT PRIMARY KEY, n INT NOT NULL)"
+        )
+        await owner.execute(
+            "INSERT INTO delay_writes SELECT i, 0 FROM generate_series(0, 11) AS t(i)"
+        )
+        before = _compose(project, "logs", "--no-color", "haproxy")
+        counts = [0] * len(connections)
+        stop = asyncio.Event()
+        async with asyncio.TaskGroup() as tasks:
+            writers = [
+                tasks.create_task(_delayed_writer(conn, i, counts, stop))
+                for i, conn in enumerate(connections)
+            ]
+            await asyncio.sleep(30)
+            assert min(counts) > 0
+            with delayed_sql_responses(sql_cluster, "crdb-3", 1300):
+                start = monotonic()
+                baseline = counts.copy()
+                await asyncio.sleep(30)
+                await asyncio.to_thread(
+                    _compose,
+                    project,
+                    "exec",
+                    "-T",
+                    "crdb-3",
+                    "cockroach",
+                    "sql",
+                    "--insecure",
+                    "--host=127.0.0.1:26257",
+                    "-e",
+                    "SELECT 1",
+                )
+                await asyncio.sleep(max(0, start + 90 - monotonic()))
+                stop.set()
+                results = await asyncio.gather(*writers)
+                during = _compose(project, "logs", "--no-color", "haproxy")
+
+        closed = {i for i, result in enumerate(results) if result is not None}
+        elapsed = [round(result - start, 3) for result in results if result is not None]
+        progress = [n - previous for n, previous in zip(counts, baseline, strict=True)]
+        changes = during[len(before) :]
+        downs = changes.count(" is DOWN")
+        saved = await owner.fetch("SELECT id, n FROM delay_writes ORDER BY id")
+        extra = [row["n"] - counts[row["id"]] for row in saved]
+        print(
+            f"phase=sql_delay timeout={timeout} downs={downs} closed={sorted(closed)} "
+            f"slow={sorted(slow)} seconds={elapsed} writes={progress} extra={extra}",
+            flush=True,
+        )
+        assert len(saved) == 12
+        assert all(
+            delta == 0 or (delta == 1 and i in closed) for i, delta in enumerate(extra)
+        )
+        assert all(n > 0 for i, n in enumerate(progress) if i not in closed)
+        assert closed <= slow
+
+        if closed:
+            assert closed == slow
+            assert downs == 1
+            assert "Server cockroach/crdb-3 is DOWN" in changes
+            await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
+        else:
+            assert downs == 0
+
+    await asyncio.to_thread(_wait_for_routes, sql_cluster)

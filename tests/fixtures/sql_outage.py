@@ -69,3 +69,81 @@ def unavailable_sql_port(
         yield
     finally:
         subprocess.run([*command, "-D", *rule], check=True, timeout=5)
+
+
+@contextmanager
+def delayed_sql_responses(
+    cluster: SqlCluster, host: str, milliseconds: int
+) -> Iterator[None]:
+    assert re.fullmatch(r"guild-test-[0-9a-f]{32}", cluster.project)
+    assert host in {"crdb-1", "crdb-2", "crdb-3"}
+    assert milliseconds in (1300, 4500)
+    gateway = f"{cluster.project}-{host}-1"
+    proxy = f"{cluster.project}-haproxy-1"
+    network = f"{cluster.project}_default"
+    assert _inspect(gateway, "{{.HostConfig.NetworkMode}}") == network
+    namespace = _inspect(gateway, "{{.NetworkSettings.SandboxKey}}")
+    assert re.fullmatch(r"/var/run/docker/netns/[0-9a-f]+", namespace)
+    address = IPv4Address(
+        _inspect(
+            proxy, '{{(index .NetworkSettings.Networks "' + network + '").IPAddress}}'
+        )
+    )
+
+    def tc(*args: str) -> None:
+        subprocess.run(
+            ["sudo", "-n", "nsenter", f"--net={namespace}", "tc", *args],
+            check=True,
+            timeout=5,
+        )
+
+    tc(
+        "qdisc",
+        "add",
+        "dev",
+        "eth0",
+        "root",
+        "handle",
+        "1:",
+        "prio",
+        "priomap",
+        *(["0"] * 16),
+    )
+    try:
+        tc(
+            "qdisc",
+            "add",
+            "dev",
+            "eth0",
+            "parent",
+            "1:3",
+            "handle",
+            "30:",
+            "netem",
+            "delay",
+            f"{milliseconds}ms",
+        )
+        tc(
+            "filter",
+            "add",
+            "dev",
+            "eth0",
+            "parent",
+            "1:",
+            "protocol",
+            "ip",
+            "flower",
+            "dst_ip",
+            str(address),
+            "ip_proto",
+            "tcp",
+            "src_port",
+            "26257",
+            "tcp_flags",
+            "0/2",
+            "classid",
+            "1:3",
+        )
+        yield
+    finally:
+        tc("qdisc", "del", "dev", "eth0", "root", "handle", "1:")
