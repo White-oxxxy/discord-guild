@@ -1,11 +1,14 @@
 import asyncio
+import json
 import os
 from contextlib import AsyncExitStack
-from dataclasses import replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from time import monotonic
+from typing import Any
 
 import pytest
+from asyncpg import Connection
 from dishka import AsyncContainer
 from sqlalchemy import event, func, select, text
 from sqlalchemy.engine import AdaptedConnection
@@ -14,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
+from src.infra.adapters.inbox_outbox.connection import InboxConnectionInitializer
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -41,8 +45,26 @@ def cockroach_url(sql_cluster: SqlCluster) -> str:
     return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
 
 
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
+class DeliveryTiming:
+    connect: float = 0
+    setup: float = 0
+    failed_claim: float = 0
+    rollback: float = 0
+    claim: float = 0
+    process: float = 0
+    commit: float = 0
+    other: float = 0
+    total: float = 0
+
+
 async def deliver(
-    app: AsyncContainer, item: GuildMemberObservedIntegrationEvent
+    app: AsyncContainer,
+    item: GuildMemberObservedIntegrationEvent,
+    timing: DeliveryTiming,
 ) -> int:
     candidate = InboxCandidate(
         subscription=InboxSubscription.COMMAND,
@@ -59,19 +81,28 @@ async def deliver(
             async with session.begin():
                 await session.execute(text(f"SET LOCAL statement_timeout='{limit}ms'"))
 
+                start = monotonic()
                 try:
                     message = await processor._inbox.claim(candidate)
                 except DBAPIError as error:
                     if limit != 50 or getattr(error.orig, "sqlstate", None) != "57014":
                         raise
 
+                    timing.failed_claim = monotonic() - start
+                    start = monotonic()
                     await session.rollback()
+                    timing.rollback = monotonic() - start
                     continue
 
+                timing.claim = monotonic() - start
                 assert message == item
                 await session.execute(text("SET LOCAL statement_timeout='0'"))
+                start = monotonic()
                 assert await processor._process_event(item) == MessageStatus.PROCESSED
+                timing.process = monotonic() - start
+                start = monotonic()
 
+            timing.commit = monotonic() - start
             return limit
 
     pytest.fail("No delivery committed")
@@ -98,8 +129,9 @@ async def test_commands_pool_lifecycle(
         ("reuse", 0),
     ] + [("overflow", 2), ("reuse", 0)] * 17
 
+    modes = (True, False, False, True)
     items = [member_observed]
-    for index in range(1, len(phases)):
+    for index in range(1, len(phases) * len(modes)):
         items.append(
             replace(
                 member_update(items[-1]),
@@ -116,51 +148,18 @@ async def test_commands_pool_lifecycle(
         for item in items:
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
-    trace = SetupTrace()
-    trace.attach(monkeypatch)
-    samples: dict[str, list[float]] = {"new": [], "reuse": []}
-    retries = 0
-    connected = 0
-
-    async with asyncio.timeout(150), create_container(process="commands") as app:
-        engine = await app.get(AsyncEngine)
-
-        @event.listens_for(engine.sync_engine, "connect")
-        def prepared(dbapi: AdaptedConnection, _record: object) -> None:
-            nonlocal connected
-            connected += 1
-            assert len(trace.attempts) == connected
-            assert trace.attempts[-1] is dbapi.driver_connection
-
-        for (phase, held), item in zip(phases, items, strict=True):
-            if phase == "reconnect":
-                await migration_engine.dispose()
-                await asyncio.to_thread(stop_proxy, sql_cluster)
-                await asyncio.to_thread(start_proxy, sql_cluster)
-
-            async with AsyncExitStack() as stack:
-                for _ in range(held):
-                    await stack.enter_async_context(engine.connect())
-
-                before = connected
-                start = monotonic()
-                limit = await deliver(app, item)
-                elapsed = (monotonic() - start) * 1000
-                created = connected - before
-
-                assert created == int(phase != "reuse")
-                samples["new" if created else "reuse"].append(elapsed)
-                retries += int(limit > 50)
-
-    assert len(trace.attempts) == connected == 21
-    assert all(conn.is_closed() for conn in trace.attempts)
-
-    for label, values in samples.items():
-        p95 = sorted(values)[(len(values) * 95 - 1) // 100]
-        print(
-            f"phase=commands kind={label} n={len(values)} p95_ms={p95:.1f} retries_total={retries}",
-            flush=True,
-        )
+    for series, prepare in enumerate(modes):
+        offset = series * len(phases)
+        with monkeypatch.context() as scoped:
+            await run_series(
+                sql_cluster,
+                migration_engine,
+                scoped,
+                series,
+                prepare,
+                phases,
+                items[offset : offset + len(phases)],
+            )
 
     async with session.begin():
         row = InboxDeliveryModel
@@ -176,3 +175,80 @@ async def test_commands_pool_lifecycle(
         assert await session.scalar(
             select(func.count()).select_from(OutboxMessageModel)
         ) == 5 * len(items)
+
+
+async def run_series(
+    sql_cluster: SqlCluster,
+    migration_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    series: int,
+    prepare: bool,
+    phases: list[tuple[str, int]],
+    items: list[GuildMemberObservedIntegrationEvent],
+) -> None:
+    trace = SetupTrace()
+    trace.attach(monkeypatch)
+    connected = 0
+    connections: list[Connection] = []
+
+    async with asyncio.timeout(150), create_container(process="commands") as app:
+        engine = await app.get(AsyncEngine)
+
+        if not prepare:
+            initializer = await app.get(InboxConnectionInitializer)
+            event.remove(engine.sync_engine, "connect", initializer.connect)
+
+        timing = DeliveryTiming()
+        dialect = engine.sync_engine.dialect
+        connect = dialect.connect
+
+        def measured_connect(*args: Any, **kwargs: Any) -> Any:
+            start = monotonic()
+            connection = connect(*args, **kwargs)
+            timing.connect += monotonic() - start
+            return connection
+
+        monkeypatch.setattr(dialect, "connect", measured_connect)
+
+        @event.listens_for(engine.sync_engine, "connect")
+        def prepared(dbapi: AdaptedConnection, _record: object) -> None:
+            nonlocal connected
+            connected += 1
+            connections.append(dbapi.driver_connection)
+            if prepare:
+                assert len(trace.attempts) == connected
+                assert trace.attempts[-1] is dbapi.driver_connection
+
+        for (phase, held), item in zip(phases, items, strict=True):
+            if phase == "reconnect":
+                await migration_engine.dispose()
+                await asyncio.to_thread(stop_proxy, sql_cluster)
+                await asyncio.to_thread(start_proxy, sql_cluster)
+
+            async with AsyncExitStack() as stack:
+                for _ in range(held):
+                    await stack.enter_async_context(engine.connect())
+
+                before = connected
+                timing = DeliveryTiming()
+                start = monotonic()
+                limit = await deliver(app, item, timing)
+                elapsed = monotonic() - start
+                created = connected - before
+
+                assert created == int(phase != "reuse")
+                if prepare and created:
+                    timing.setup = trace.durations[-1]
+
+                timing.other = elapsed - sum(asdict(timing).values())
+                assert timing.other >= 0
+                timing.total = elapsed
+                values = {k: round(v * 1000, 3) for k, v in asdict(timing).items()}
+                print(
+                    f"phase=delivery series={series} prepare={int(prepare)} stage={phase} limit={limit} ms={json.dumps(values)}",
+                    flush=True,
+                )
+
+    assert connected == 21
+    assert len(trace.attempts) == len(trace.durations) == (connected if prepare else 0)
+    assert all(conn.is_closed() for conn in connections)

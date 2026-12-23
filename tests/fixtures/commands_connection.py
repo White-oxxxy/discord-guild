@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic
 from uuid import UUID
 
 import pytest
@@ -31,6 +32,7 @@ async def ping(engine: AsyncEngine) -> int:
 )
 class SetupTrace:
     blocked_id: UUID | None = None
+    durations: list[float] = field(default_factory=list)
     attempts: list[Connection] = field(default_factory=list)
 
     def attach(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -43,7 +45,8 @@ class SetupTrace:
             column: int = 0,
             timeout: float | None = None,
         ) -> object:
-            if query == "SELECT $1::inbox_message_status":
+            setup = query == "SELECT $1::inbox_message_status"
+            if setup:
                 assert args == ("PENDING",)
                 assert timeout == 2
                 self.attempts.append(connection)
@@ -52,6 +55,13 @@ class SetupTrace:
                     query += " FROM inbox_deliveries WHERE id=$2 FOR UPDATE"
                     args = (*args, self.blocked_id)
 
-            return await fetch(connection, query, *args, column=column, timeout=timeout)
+            start = monotonic()
+            result = await fetch(
+                connection, query, *args, column=column, timeout=timeout
+            )
+            if setup:
+                self.durations.append(monotonic() - start)
+
+            return result
 
         monkeypatch.setattr(Connection, "fetchval", traced)
