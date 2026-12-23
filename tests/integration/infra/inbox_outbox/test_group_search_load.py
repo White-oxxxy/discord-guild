@@ -20,6 +20,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.db.models.event_store import DomainEventModel
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
+from tests.factories.group_batch import BatchGroupSearch
 from tests.factories.group_search import (
     COMMAND,
     GroupSearch,
@@ -33,7 +34,8 @@ from tests.fixtures.sql_cluster import temporary_cluster
 pytestmark = [
     pytest.mark.migrated_queue,
     pytest.mark.skipif(
-        os.getenv("GUILD_CRDB_GROUPS") != "1", reason="Run with just load-crdb-groups"
+        os.getenv("GUILD_CRDB_GROUPS") != "1" and os.getenv("GUILD_CRDB_BATCH") != "1",
+        reason="Run with just load-crdb-groups or load-crdb-batch",
     ),
 ]
 
@@ -44,9 +46,31 @@ def cockroach_url() -> Iterator[str]:
         yield f"cockroachdb+asyncpg://root@127.0.0.1:{cluster.port}/defaultdb"
 
 
-@pytest.mark.parametrize("busy", [1, 10, 100])
-@pytest.mark.parametrize("idle", [0, 1024])
-@pytest.mark.parametrize("strategy", ["ranges", "catalog", "index"])
+def _cases() -> list[tuple[Strategy, int, int, int, bool]]:
+    if os.getenv("GUILD_CRDB_BATCH") == "1":
+        return [
+            ("index", 100, 1024, 0, True),
+            ("index", 100, 1024, 32, True),
+            ("index", 100, 1024, 32, False),
+            ("index", 100, 1024, 128, False),
+            ("index", 100, 0, 31, False),
+            ("index", 100, 1024, 127, False),
+            ("index", 1, 0, 128, False),
+            ("index", 10, 1024, 128, False),
+            ("index", 100, 1024, 128, False),
+            ("index", 100, 1024, 128, False),
+        ]
+
+    strategies: tuple[Strategy, ...] = ("ranges", "catalog", "index")
+    return [
+        (strategy, busy, idle, 0, True)
+        for strategy in strategies
+        for idle in (0, 1024)
+        for busy in (1, 10, 100)
+    ]
+
+
+@pytest.mark.parametrize(("strategy", "busy", "idle", "size", "pause"), _cases())
 async def test_group_search(
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -54,11 +78,22 @@ async def test_group_search(
     strategy: Strategy,
     busy: int,
     idle: int,
+    size: int,
+    pause: bool,
 ) -> None:
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
     processor = await queue_request.get(InboxProcessor)
     await seed_groups(migration_engine, strategy, busy, idle)
+    if size == 127:
+        async with session.begin():
+            await session.execute(
+                text("""
+                UPDATE inbox_deliveries
+                SET queue_key = CAST(1000 + ((CAST(queue_key AS INT) - 1000) * 11) % 1124 AS STRING)
+            """)
+            )
+
     events = isolated_events(replace(member_observed, guild_id="9999"), guilds=1)
     async with session.begin():
         for item in events:
@@ -72,7 +107,17 @@ async def test_group_search(
                 """)
                 )
 
-    search = GroupSearch(session=session, processor=processor, strategy=strategy)
+    search = (
+        BatchGroupSearch(
+            session=session,
+            processor=processor,
+            strategy=strategy,
+            size=size,
+            pause_between=pause,
+        )
+        if size
+        else GroupSearch(session=session, processor=processor, strategy=strategy)
+    )
     row = InboxDeliveryModel
     cached = []
     if strategy == "ranges":
@@ -135,11 +180,55 @@ async def test_group_search(
                 after = item.queue_key
             assert after == str(999 + min(busy, 16))
             search.statements += 1
+        if size == 127:
+            async with session.begin():
+                await session.execute(
+                    text("""
+                    UPDATE inbox_deliveries SET next_attempt_at = now() + INTERVAL '1 hour'
+                    WHERE event_id = :target
+                """),
+                    {"target": events[0].event_id},
+                )
+            empty = BatchGroupSearch(
+                session=session,
+                processor=processor,
+                strategy=strategy,
+                size=size,
+                pause_between=False,
+            )
+            empty_start = monotonic()
+            assert await empty.search(migration_engine) == "exhausted"
+            print(
+                f"phase=groups_empty seconds={monotonic() - empty_start:.4f} pages={empty.pages} probes={empty.probes} locked={empty.locked} sql={empty.statements}",
+                flush=True,
+            )
+            assert empty.probes == 0
+            assert empty.locked == busy
+            async with session.begin():
+                await session.execute(
+                    text("""
+                    UPDATE inbox_deliveries SET next_attempt_at = NULL
+                    WHERE event_id = :target
+                """),
+                    {"target": events[0].event_id},
+                )
+            start = monotonic()
+
         result = await search.search(migration_engine, after)
         print(
-            f"phase=groups strategy={strategy} busy={busy} idle={idle} result={result} seconds={monotonic() - start:.4f} page_ms={1000 * search.page_seconds:.2f} pages={search.pages} probes={search.probes} timeouts={search.timeouts} pauses={search.pauses} sql={search.statements}",
+            f"phase=groups size={size} pause={pause} strategy={strategy} busy={busy} idle={idle} result={result} seconds={monotonic() - start:.4f} page_ms={1000 * search.page_seconds:.2f} pages={search.pages} probes={search.probes} timeouts={search.timeouts} pauses={search.pauses} sql={search.statements}",
             flush=True,
         )
+        if isinstance(search, BatchGroupSearch):
+            print(
+                f"phase=groups_batch rows={search.rows} locked={search.locked} turns={search.turns}",
+                flush=True,
+            )
+            assert search.locked == busy
+            assert search.probes == 1
+            assert search.timeouts == 0
+            assert search.rows == 2 * (busy + idle + 1)
+
         if result == "committed":
             async with session.begin():
                 assert (
