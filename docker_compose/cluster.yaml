@@ -13,7 +13,7 @@ x-node: &node
       --cache=${COCKROACH_CACHE:-96MiB}
       --max-sql-memory=${COCKROACH_SQL_MEMORY:-256MiB}
   healthcheck:
-    test: ["CMD", "cockroach", "sql", "--insecure", "-e", "SELECT 1"]
+    test: ["CMD", "curl", "-fsS", "--max-time", "2", "http://127.0.0.1:8080/health?ready=1"]
     interval: 3s
     timeout: 5s
     retries: 30
@@ -52,6 +52,14 @@ services:
             exit 1
           }
         fi
+        for node in crdb-1 crdb-2 crdb-3; do
+          attempts=0
+          until cockroach sql --insecure --host="$$node:26257" -e 'SELECT 1'; do
+            attempts=$$((attempts + 1))
+            [ "$$attempts" -lt 10 ] || exit 1
+            sleep 1
+          done
+        done
 
   haproxy:
     profiles: [cluster]

@@ -2,6 +2,19 @@ from pathlib import Path
 from time import monotonic_ns
 
 
+def _is_probe(args: list[bytes]) -> bool:
+    return [args[0].split(b"/")[-1], *args[1:]] in (
+        [b"cockroach", b"sql", b"--insecure", b"-e", b"SELECT 1"],
+        [
+            b"curl",
+            b"-fsS",
+            b"--max-time",
+            b"2",
+            b"http://127.0.0.1:8080/health?ready=1",
+        ],
+    )
+
+
 def _anonymous(process: Path) -> int | None:
     for line in (process / "status").read_text().splitlines():
         if line.startswith("RssAnon:"):
@@ -24,12 +37,7 @@ def sample_healthcheck(pid: int, group: Path, proc: Path) -> dict[str, int | Non
 
         try:
             args = (process / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
-            if args[0].split(b"/")[-1] == b"cockroach" and args[1:] == [
-                b"sql",
-                b"--insecure",
-                b"-e",
-                b"SELECT 1",
-            ]:
+            if _is_probe(args):
                 client = int(candidate)
                 client_kib = _anonymous(process)
         except (FileNotFoundError, ProcessLookupError):

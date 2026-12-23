@@ -11,6 +11,18 @@ from tests.fixtures.healthcheck import sample_healthcheck
         ("42", None, 1, None),
         ("42 51", b"/cockroach/cockroach\0sql\0--insecure\0-e\0SELECT 1\0", 1, 51),
         ("42 51", b"cockroach\0sql\0--insecure\0-e\0SELECT 2\0", 0, None),
+        (
+            "42 51",
+            b"/usr/bin/curl\0-fsS\0--max-time\x002\0http://127.0.0.1:8080/health?ready=1\0",
+            1,
+            51,
+        ),
+        (
+            "42 51",
+            b"curl\0-fsS\0--max-time\x002\0http://127.0.0.1:8080/health\0",
+            0,
+            None,
+        ),
         ("42 51", None, 0, None),
         ("42 51 52", None, 0, None),
     ],
