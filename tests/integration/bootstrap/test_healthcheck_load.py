@@ -583,17 +583,17 @@ async def test_delayed_gateway(
     await asyncio.to_thread(_wait_for_routes, sql_cluster)
 
 
+async def _increment_probe(conn: asyncpg.Connection, key: int) -> None:
+    result = await conn.execute(
+        "UPDATE session_probe SET n = n + 1 WHERE id = $1", key, timeout=10
+    )
+    assert result == "UPDATE 1"
+
+
 async def _finish_transaction(conn: asyncpg.Connection, key: int) -> tuple[str, float]:
     start = monotonic()
     try:
-        assert (
-            await conn.fetchval(
-                "UPDATE session_probe SET n = n + 1 WHERE id = $1 RETURNING n",
-                key,
-                timeout=10,
-            )
-            == 1
-        )
+        await _increment_probe(conn, key)
         await conn.execute("COMMIT", timeout=10)
         result = "committed"
     except TimeoutError:
@@ -635,14 +635,7 @@ async def test_gateway_sessions(
         )
         for key, conn in enumerate(connections):
             await conn.execute("BEGIN")
-            assert (
-                await conn.fetchval(
-                    "SELECT n FROM session_probe WHERE id = $1 FOR UPDATE",
-                    key,
-                    timeout=5,
-                )
-                == 0
-            )
+            await _increment_probe(conn, key)
 
         before = _compose(sql_cluster.project, "logs", "--no-color", "haproxy")
         with (
@@ -685,7 +678,7 @@ async def test_gateway_sessions(
             )
             assert len(rows) == 12
             for row in rows:
-                assert row["n"] == int(
+                assert row["n"] == 2 * int(
                     row["id"] not in slow or (delayed and not shutdown)
                 )
 

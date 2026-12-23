@@ -144,9 +144,11 @@ async def test_gateway_loss_at_commit(
     async def lose_response(
         connection: Connection, query: str, *args: object, timeout: float | None = None
     ) -> str:
+        nonlocal selected
         if connection is not selected or query != "COMMIT;":
             return await execute(connection, query, *args, timeout=timeout)
 
+        selected = None
         if fault == "kill":
             await execute(connection, query, *args, timeout=timeout)
             await disconnect()
