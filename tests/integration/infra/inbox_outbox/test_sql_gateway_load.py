@@ -2,6 +2,7 @@ import asyncio
 import os
 from dataclasses import replace
 from time import perf_counter
+from typing import Literal
 from uuid import UUID
 
 import pytest
@@ -25,6 +26,7 @@ from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.db.settings import CockroachSettings
 from tests.factories.observations import member_update
 from tests.fixtures.sql_cluster import SqlCluster, stop_gateway
+from tests.fixtures.sql_outage import unavailable_sql_port
 from tests.ioc.database import engine_provider, inbox_settings
 
 pytestmark = [
@@ -41,9 +43,13 @@ def cockroach_url(sql_cluster: SqlCluster) -> str:
     return f"cockroachdb+asyncpg://root@127.0.0.1:{sql_cluster.port}/defaultdb"
 
 
-@pytest.mark.parametrize("committed", [False, True])
+@pytest.mark.parametrize(
+    "committed, fault",
+    [(False, "kill"), (True, "kill"), (False, "drop"), (True, "stall")],
+)
 async def test_gateway_loss_at_commit(
     committed: bool,
+    fault: Literal["kill", "drop", "stall"],
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -109,15 +115,30 @@ async def test_gateway_loss_at_commit(
     async def lose_response(
         connection: Connection, query: str, *args: object, timeout: float | None = None
     ) -> str:
-        result = await execute(connection, query, *args, timeout=timeout)
+        if connection is not selected or query != "COMMIT;":
+            return await execute(connection, query, *args, timeout=timeout)
 
-        if connection is selected and query == "COMMIT;":
+        if fault == "kill":
+            await execute(connection, query, *args, timeout=timeout)
             await disconnect()
             raise ConnectionDoesNotExistError(
                 "connection was closed in the middle of operation"
             )
 
-        return result
+        start = perf_counter()
+        try:
+            with unavailable_sql_port(sql_cluster, host=gateway, mode=fault):
+                await execute(connection, query, *args, timeout=timeout)
+        except (TimeoutError, ConnectionDoesNotExistError, ConnectionError) as error:
+            print(
+                f"phase=commit_{fault} error={type(error).__name__} elapsed={perf_counter() - start:.3f}",
+                flush=True,
+            )
+            interrupted.set()
+            await checked.wait()
+            raise
+
+        pytest.fail("Expected COMMIT to lose the SQL connection or its response")
 
     async def interrupt(
         self: SQLAlchemyInboxAdapter, event_id: UUID, *, subscription: InboxSubscription
@@ -140,13 +161,13 @@ async def test_gateway_loss_at_commit(
                 )
             )
 
-            if committed:
+            if committed or fault != "kill":
                 connection = await self._session.connection()
                 selected = (await connection.get_raw_connection()).driver_connection
             else:
                 await disconnect()
 
-    if committed:
+    if committed or fault != "kill":
         monkeypatch.setattr(Connection, "execute", lose_response)
 
     monkeypatch.setattr(SQLAlchemyInboxAdapter, "mark_as_processed", interrupt)
@@ -215,5 +236,5 @@ async def test_gateway_loss_at_commit(
         ) == 5 * len(events)
 
     print(
-        f"gateway={gateway} committed={committed} deliveries={len(events)} attempts={attempts} drain_s={perf_counter() - start:.2f}"
+        f"phase=recovered_{fault} gateway={gateway} committed={committed} deliveries={len(events)} attempts={attempts} drain_s={perf_counter() - start:.2f}"
     )

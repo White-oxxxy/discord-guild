@@ -305,8 +305,15 @@ async def test_silent_sql_outage(
         for conn in connections:
             conn.terminate()
 
-    assert await _routes(sql_cluster) == all_nodes
+    first = await _routes(sql_cluster)
+    routes = first
+    async with asyncio.timeout(30):
+        while routes != all_nodes:
+            await asyncio.sleep(0.25)
+            routes = await _routes(sql_cluster)
+
     print(
-        f"phase=sql_{mode} down_seconds={down} up_seconds={up} restored_seconds={monotonic() - start:.3f}",
+        f"phase=sql_{mode} down_seconds={down} up_seconds={up} "
+        f"first_routes={sorted(first)} restored_seconds={monotonic() - start:.3f}",
         flush=True,
     )

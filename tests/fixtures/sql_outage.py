@@ -18,11 +18,15 @@ def _inspect(container: str, template: str) -> str:
 
 @contextmanager
 def unavailable_sql_port(
-    cluster: SqlCluster, *, mode: Literal["reset", "drop", "stall"] = "reset"
+    cluster: SqlCluster,
+    *,
+    host: str = "crdb-3",
+    mode: Literal["reset", "drop", "stall"] = "reset",
 ) -> Iterator[None]:
     assert re.fullmatch(r"guild-test-[0-9a-f]{32}", cluster.project)
     proxy = f"{cluster.project}-haproxy-1"
-    gateway = f"{cluster.project}-crdb-3-1"
+    assert host in {"crdb-1", "crdb-2", "crdb-3"}
+    gateway = f"{cluster.project}-{host}-1"
     network = f"{cluster.project}_default"
     assert _inspect(proxy, "{{.HostConfig.NetworkMode}}") == network
 
