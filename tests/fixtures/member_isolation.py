@@ -8,7 +8,7 @@ from sqlalchemy import event
 from sqlalchemy.orm import Session
 
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
-from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -75,19 +75,32 @@ class MemberIsolationTrace:
         mark = SQLAlchemyInboxAdapter.mark_as_processed
         labels = {item.event_id: f"{item.guild_id}_{item.action}" for item in events}
 
+        async def pause() -> None:
+            self.start()
+            await asyncio.sleep(4)
+            self.trace.record("released")
+
         async def hold(
             adapter: SQLAlchemyInboxAdapter, delivery: InboxDeliveryModel | None
         ) -> BaseIntegrationEvent | None:
             if (
-                delivery is not None
-                and delivery.event_id == events[0].event_id
-                and not self.ready.is_set()
+                delivery is None
+                or delivery.event_id != events[0].event_id
+                or self.ready.is_set()
             ):
-                self.start()
-                await asyncio.sleep(4)
-                self.trace.record("released")
+                return await process(adapter, delivery)
 
-            return await process(adapter, delivery)
+            assert delivery.status == MessageStatus.PENDING
+            if fault == "lock":
+                await pause()
+                return await process(adapter, delivery)
+
+            message = await process(adapter, delivery)
+            assert message is not None
+            assert delivery.status == MessageStatus.PROCESSING
+
+            await pause()
+            return message
 
         async def observe(
             adapter: SQLAlchemyInboxAdapter,
@@ -109,7 +122,7 @@ class MemberIsolationTrace:
 
             event.listen(adapter._session.sync_session, "after_commit", committed)
 
-        if fault == "lock":
+        if fault in ("lock", "processing"):
             patch.setattr(SQLAlchemyInboxAdapter, "_process_delivery", hold)
         patch.setattr(SQLAlchemyInboxAdapter, "mark_as_processed", observe)
 

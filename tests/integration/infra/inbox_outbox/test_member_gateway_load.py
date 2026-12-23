@@ -110,7 +110,17 @@ async def _verify_history(
 
 @pytest.mark.parametrize(
     "fault",
-    ["control", "lock", "written", "drop", "written", "lock", "drop"]
+    [
+        "control",
+        "lock",
+        "processing",
+        "written",
+        "drop",
+        "written",
+        "processing",
+        "lock",
+        "drop",
+    ]
     if os.getenv("GUILD_CRDB_ISOLATION") == "1"
     else ["control", "drop", "probe", "limited", "drop", "limited", "control"]
     if os.getenv("GUILD_CRDB_RECOVERY") == "1"
@@ -126,6 +136,7 @@ async def test_member_gateway(
         "probe",
         "limited",
         "lock",
+        "processing",
         "written",
     ],
     sql_cluster: SqlCluster,
@@ -205,7 +216,7 @@ async def test_member_gateway(
 
         selected = None
         start = monotonic()
-        if fault in ("control", "lock", "written"):
+        if fault in ("control", "lock", "processing", "written"):
             outage = nullcontext()
         elif fault in ("short", "slow"):
             outage = delayed_sql_responses(
@@ -301,6 +312,13 @@ async def test_member_gateway(
 
     if isolation is not None:
         isolation.report(events)
+        if fault in ("lock", "processing"):
+            times = isolation.trace.milestones
+            assert (
+                max(times["runner_1"], times["runner_2"])
+                < times["released"]
+                < times["commit_result"]
+            )
     if trace is not None:
         trace.report()
     print(
@@ -308,7 +326,7 @@ async def test_member_gateway(
         flush=True,
     )
     assert (outcome == "COMMIT") == (
-        fault in ("control", "short", "slow", "lock", "written")
+        fault in ("control", "short", "slow", "lock", "processing", "written")
     )
     assert attempts[target] == (2 if fault in ("drop", "probe", "limited") else 1)
     await _verify_history(session, events)
