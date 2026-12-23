@@ -10,6 +10,7 @@ from src.bootstrap.ioc.providers.infra.db_convertors import DatabaseConvertorsPr
 from src.bootstrap.ioc.providers.infra.event_bus import EventBusProvider
 from src.bootstrap.ioc.providers.infra.event_store import EventStoreProvider
 from src.bootstrap.ioc.providers.infra.exporter import ExporterProvider
+from src.bootstrap.ioc.providers.infra.inbox_connection import InboxConnectionProvider
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxOutboxProvider
 from src.bootstrap.ioc.providers.infra.metrics import MetricsProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
@@ -40,7 +41,11 @@ def create_container(
             *overrides,
         )
 
-    writers = (SignalSenderProvider(),) if process == "commands" else ()
+    command_providers = (
+        (InboxConnectionProvider(), SignalSenderProvider())
+        if process == "commands"
+        else ()
+    )
 
     return make_async_container(
         ConfigProvider(config),
@@ -56,6 +61,6 @@ def create_container(
         EventStoreProvider(),
         ReadersProvider(),
         InboxOutboxProvider(),
-        *writers,
+        *command_providers,
         *overrides,
     )

@@ -28,6 +28,11 @@ class InboxConfigValidator:
 
         for name, value, maximum in (
             ("metrics_port", settings.metrics_port, 65535),
+            (
+                "connection_setup_timeout_seconds",
+                settings.connection_setup_timeout_seconds,
+                60,
+            ),
             ("query_timeout_delay_ms", settings.query_timeout_delay_ms, 60000),
             ("candidate_batch_size", settings.candidate_batch_size, 64),
             ("candidate_ttl_ms", settings.candidate_ttl_ms, 60000),
