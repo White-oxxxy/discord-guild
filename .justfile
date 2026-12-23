@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-crdb-indexes: _stand-host
+    GUILD_CRDB_INDEXES=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_member_indexes_load.py
+
 load-crdb-isolation: _stand-host
     GUILD_CRDB_MEMBER=1 GUILD_CRDB_ISOLATION=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_member_gateway_load.py
 
