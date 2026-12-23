@@ -22,7 +22,8 @@ class InboxConnectionInitializer:
     async def initialize(self, connection: Connection) -> None:
         try:
             await connection.fetchval(
-                "SELECT $1::inbox_message_status",
+                "SELECT $1::inbox_message_status, $2::outbox_message_status",
+                MessageStatus.PENDING.value,
                 MessageStatus.PENDING.value,
                 timeout=self._settings.connection_setup_timeout_seconds,
             )

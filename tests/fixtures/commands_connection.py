@@ -33,7 +33,7 @@ async def ping(engine: AsyncEngine) -> int:
     kw_only=True,
 )
 class SetupTrace:
-    both: bool = False
+    both: bool = True
     blocked_id: UUID | None = None
     durations: list[float] = field(default_factory=list)
     attempts: list[Connection] = field(default_factory=list)
@@ -48,15 +48,17 @@ class SetupTrace:
             column: int = 0,
             timeout: float | None = None,
         ) -> object:
-            setup = query == "SELECT $1::inbox_message_status"
+            setup = (
+                query == "SELECT $1::inbox_message_status, $2::outbox_message_status"
+            )
             if setup:
-                assert args == ("PENDING",)
+                assert args == ("PENDING", "PENDING")
                 assert timeout == 2
                 self.attempts.append(connection)
 
-                if self.both:
-                    query += ", $2::outbox_message_status"
-                    args = (*args, "PENDING")
+                if not self.both:
+                    query = "SELECT $1::inbox_message_status"
+                    args = ("PENDING",)
 
                 if self.blocked_id is not None:
                     query += (

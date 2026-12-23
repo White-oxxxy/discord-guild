@@ -24,7 +24,10 @@ async def test_prepare_status_on_new_connection() -> None:
     await initializer.initialize(connection)
 
     connection.fetchval.assert_awaited_once_with(
-        "SELECT $1::inbox_message_status", "PENDING", timeout=3
+        "SELECT $1::inbox_message_status, $2::outbox_message_status",
+        "PENDING",
+        "PENDING",
+        timeout=3,
     )
     connection.terminate.assert_not_called()
 

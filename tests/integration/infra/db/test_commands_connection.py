@@ -29,15 +29,13 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.fixtures.commands_connection import SetupTrace, configure_commands, ping
 
 
-@pytest.mark.parametrize("both", [False, True])
 async def test_only_commands_require_inbox_schema(
-    both: bool,
     migration_engine: AsyncEngine,
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure_commands(config_path)
-    trace = SetupTrace(both=both)
+    trace = SetupTrace()
     trace.attach(monkeypatch)
 
     async with (
@@ -66,9 +64,7 @@ async def test_only_commands_require_inbox_schema(
 
 
 @pytest.mark.migrated_queue
-@pytest.mark.parametrize("both", [False, True])
 async def test_cancel_half_open_setup_and_recover_pool(
-    both: bool,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -84,7 +80,7 @@ async def test_cancel_half_open_setup_and_recover_pool(
         identity = await session.scalar(select(InboxDeliveryModel.id))
         assert identity is not None
 
-    trace = SetupTrace(blocked_id=identity, both=both)
+    trace = SetupTrace(blocked_id=identity)
     trace.attach(monkeypatch)
 
     async with (
@@ -189,3 +185,36 @@ async def test_first_command_and_empty_poll_reuse_prepared_connection(
         assert set(await session.scalars(select(DomainEventModel.observation_id))) == {
             member_observed.observation_id
         }
+
+
+async def test_commands_require_outbox_type_before_checkout(
+    migration_engine: AsyncEngine,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure_commands(config_path)
+    trace = SetupTrace()
+    trace.attach(monkeypatch)
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(
+            text("CREATE TYPE inbox_message_status AS ENUM ('PENDING')")
+        )
+
+    async with create_container(process="commands") as app:
+        engine = await app.get(AsyncEngine)
+
+        with pytest.raises(UndefinedObjectError, match="outbox_message_status"):
+            await ping(engine)
+
+        assert len(trace.attempts) == 1 and trace.attempts[0].is_closed()
+
+        async with migration_engine.begin() as connection:
+            await connection.execute(
+                text("CREATE TYPE outbox_message_status AS ENUM ('PENDING')")
+            )
+
+        assert await ping(engine) == 1
+        assert len(trace.attempts) == 2
+
+    assert all(conn.is_closed() for conn in trace.attempts)
