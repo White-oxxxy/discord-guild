@@ -18,6 +18,7 @@ on:
           - load-crdb-probe-timeouts
           - load-crdb-delay
           - load-crdb-sessions
+          - load-crdb-member
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog

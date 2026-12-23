@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-crdb-member: _stand-host
+    GUILD_CRDB_HEALTHCHECK=1 GUILD_CRDB_MEMBER=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_healthcheck_load.py::test_default_gateway tests/integration/infra/inbox_outbox/test_member_gateway_load.py
+
 load-crdb-sessions: _stand-host
     GUILD_CRDB_HEALTHCHECK=1 GUILD_CRDB_SESSIONS=1 GUILD_SQL_GATEWAY_TEST=1 uv run --locked pytest -q -s --tb=short tests/integration/bootstrap/test_healthcheck_load.py::test_gateway_sessions tests/integration/infra/inbox_outbox/test_sql_gateway_load.py -k "gateway_sessions or stall"
 

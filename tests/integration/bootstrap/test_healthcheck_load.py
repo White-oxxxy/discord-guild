@@ -621,6 +621,41 @@ async def test_gateway_sessions(
     sql_cluster: SqlCluster, tmp_path: Path, shutdown: bool, delayed: bool
 ) -> None:
     select_probe(sql_cluster, tmp_path, "combined", check_timeout=1, shutdown=shutdown)
+    await _check_sessions(sql_cluster, shutdown, 1300 if delayed else None)
+
+
+@pytest.mark.skipif(
+    os.getenv("GUILD_CRDB_MEMBER") != "1",
+    reason="Run with just load-crdb-member",
+)
+@pytest.mark.parametrize("delay", [1300, 4500, None])
+async def test_default_gateway(sql_cluster: SqlCluster, delay: int | None) -> None:
+    config = Path("docker_compose/haproxy/haproxy.cfg").read_text()
+    assert "timeout check 2s" in config
+    assert "on-marked-down shutdown-sessions" in config
+    await _check_sessions(sql_cluster, True, delay, defaults=True)
+
+
+async def _connection_time(cluster: SqlCluster) -> tuple[str, float]:
+    start = monotonic()
+    try:
+        conn = await _connect(cluster)
+    except (TimeoutError, ConnectionError, asyncpg.PostgresConnectionError) as error:
+        return type(error).__name__, round(monotonic() - start, 3)
+
+    conn.terminate()
+    return "connected", round(monotonic() - start, 3)
+
+
+async def _check_sessions(
+    sql_cluster: SqlCluster,
+    shutdown: bool,
+    delay: int | None,
+    *,
+    defaults: bool = False,
+) -> None:
+    delayed = delay is not None
+    exclude = not defaults or delay != 1300
     await asyncio.to_thread(_wait_for_routes, sql_cluster)
     async with AsyncExitStack() as stack:
         connections = []
@@ -634,6 +669,8 @@ async def test_gateway_sessions(
 
         assert len(slow) == 4
         held = set(sorted(slow)[2:]) if delayed else set()
+        if delay == 4500:
+            held = slow
         observer, inspector = [
             conn for i, conn in enumerate(connections) if i not in slow
         ][:2]
@@ -649,8 +686,8 @@ async def test_gateway_sessions(
 
         before = _compose(sql_cluster.project, "logs", "--no-color", "haproxy")
         with (
-            delayed_sql_responses(sql_cluster, "crdb-3", 1300)
-            if delayed
+            delayed_sql_responses(sql_cluster, "crdb-3", delay)
+            if delay is not None
             else unavailable_sql_port(sql_cluster, mode="stall")
         ):
             start = monotonic()
@@ -659,20 +696,34 @@ async def test_gateway_sessions(
                     tasks.create_task(_finish_transaction(conn, i, i in held))
                     for i, conn in enumerate(connections)
                 ]
-                await asyncio.to_thread(_wait_for_gateway, sql_cluster, "DOWN", before)
-                down = monotonic() - start
-                routes = await _routes(sql_cluster)
+                fresh = (
+                    [tasks.create_task(_connection_time(sql_cluster)) for _ in range(9)]
+                    if defaults
+                    else []
+                )
+                down = None
+                if exclude:
+                    await asyncio.to_thread(
+                        _wait_for_gateway, sql_cluster, "DOWN", before
+                    )
+                    down = round(monotonic() - start, 3)
+                    assert await _routes(sql_cluster) == {"crdb-1", "crdb-2"}
 
             results = [task.result() for task in writers]
-            assert routes == {"crdb-1", "crdb-2"}
+            if fresh:
+                probes = [task.result() for task in fresh]
+                print(f"phase=sql_connect delay={delay} results={probes}", flush=True)
+                assert sum(status == "connected" for status, _ in probes) >= 6
+                if not exclude:
+                    assert all(status == "connected" for status, _ in probes)
             assert all(
                 status == "committed"
                 for i, (status, _) in enumerate(results)
                 if i not in slow
             )
             print(
-                f"phase=sql_sessions shutdown={shutdown} delayed={delayed} down={down:.3f} "
-                f"slow={[results[i] for i in sorted(slow)]} routes={sorted(routes)}",
+                f"phase=sql_sessions shutdown={shutdown} delay={delay} down={down} "
+                f"slow={[results[i] for i in sorted(slow)]}",
                 flush=True,
             )
             for i in slow:
@@ -694,7 +745,9 @@ async def test_gateway_sessions(
 
             blocked = not pending.done()
             during = _compose(sql_cluster.project, "logs", "--no-color", "haproxy")
-            assert gateway_transitions(during[len(before) :]) == [("crdb-3", "DOWN")]
+            assert gateway_transitions(during[len(before) :]) == (
+                [("crdb-3", "DOWN")] if exclude else []
+            )
 
         restored = monotonic()
         print(
@@ -716,7 +769,7 @@ async def test_gateway_sessions(
                 expected = "committed"
             elif not delayed:
                 expected = "disconnected" if shutdown else "timeout"
-            elif shutdown and key in held:
+            elif exclude and shutdown and key in held:
                 expected = "closed_before_commit"
             else:
                 expected = "committed"
@@ -724,6 +777,7 @@ async def test_gateway_sessions(
             assert results[key][0] == expected
             assert row["n"] == 2 * int(expected == "committed")
 
-        await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
+        if exclude:
+            await asyncio.to_thread(_wait_for_gateway, sql_cluster, "UP", during)
 
     await asyncio.to_thread(_wait_for_routes, sql_cluster)
