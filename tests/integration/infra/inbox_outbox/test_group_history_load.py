@@ -3,6 +3,7 @@ import os
 from collections.abc import Iterator
 from dataclasses import replace
 from time import monotonic
+from typing import Literal
 
 import pytest
 from dishka import AsyncContainer
@@ -139,7 +140,9 @@ async def test_history_growth(
         )
 
 
+@pytest.mark.parametrize("mode", ["scan", "point", "write"])
 async def test_retirement_requeue(
+    mode: Literal["scan", "point", "write"],
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -163,11 +166,47 @@ async def test_retirement_requeue(
         size=128,
         pause_between=False,
     )
+    row = InboxDeliveryModel
+    async with session.begin():
+        identity = await session.scalar(select(row.id))
+        assert identity is not None
+
     async with migration_engine.connect() as blocker:
-        await blocker.execute(text("SELECT id FROM inbox_deliveries FOR UPDATE"))
-        assert await retire_history(migration_engine) == (0, 1)
+        if mode == "scan":
+            query = "SELECT id FROM inbox_deliveries FOR UPDATE"
+        elif mode == "point":
+            query = "SELECT id FROM inbox_deliveries WHERE id = :id FOR UPDATE"
+        else:
+            query = """
+                UPDATE inbox_deliveries SET status = 'PENDING', retry_key = NULL
+                WHERE id = :id AND status = 'FAILED' RETURNING id
+            """
+
+        assert await blocker.scalar(text(query), {"id": identity}) == identity
+        async with session.begin():
+            indexes = list(
+                await session.scalars(
+                    text("""
+                SELECT index_name FROM crdb_internal.cluster_locks
+                WHERE database_name = current_database() AND table_name = 'inbox_deliveries' AND granted
+            """)
+                )
+            )
+        async with asyncio.timeout(3):
+            retired, batches = await retire_history(migration_engine)
+        print(
+            f"phase=history_lock mode={mode} indexes={indexes} retired={retired}",
+            flush=True,
+        )
+        assert batches == 1
+        if mode == "write":
+            assert retired == 0
         await blocker.rollback()
-    assert await retire_history(migration_engine) == (1, 1)
+
+    assert await retire_history(migration_engine) == (1 - retired, 1 - retired)
+    async with session.begin():
+        assert await session.scalar(select(row.status)) == MessageStatus.FAILED
+        assert await session.scalar(select(row.retry_key)) == "retry"
     assert await search.search(migration_engine) == "exhausted"
     async with session.begin():
         assert await inbox.requeue_failed(item.event_id, subscription=COMMAND)
