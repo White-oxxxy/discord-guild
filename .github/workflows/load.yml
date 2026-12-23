@@ -30,6 +30,7 @@ on:
           - load-crdb-cleanup
           - load-crdb-head
           - load-crdb-pool
+          - load-crdb-pool-recovery
           - load-crdb-fallback
           - load-inbox-failures
           - load-inbox-backlog
