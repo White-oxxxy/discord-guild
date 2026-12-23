@@ -17,6 +17,7 @@ on:
           - load-commands-connection
           - load-commands-idle
           - load-commands-rounds
+          - load-commands-replicas
           - load-inbox-failures
           - load-inbox-backlog
           - load-worker-backlog
