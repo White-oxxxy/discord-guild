@@ -29,13 +29,15 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.fixtures.commands_connection import SetupTrace, configure_commands, ping
 
 
+@pytest.mark.parametrize("both", [False, True])
 async def test_only_commands_require_inbox_schema(
+    both: bool,
     migration_engine: AsyncEngine,
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     configure_commands(config_path)
-    trace = SetupTrace()
+    trace = SetupTrace(both=both)
     trace.attach(monkeypatch)
 
     async with (
@@ -64,7 +66,9 @@ async def test_only_commands_require_inbox_schema(
 
 
 @pytest.mark.migrated_queue
+@pytest.mark.parametrize("both", [False, True])
 async def test_cancel_half_open_setup_and_recover_pool(
+    both: bool,
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -80,7 +84,7 @@ async def test_cancel_half_open_setup_and_recover_pool(
         identity = await session.scalar(select(InboxDeliveryModel.id))
         assert identity is not None
 
-    trace = SetupTrace(blocked_id=identity)
+    trace = SetupTrace(blocked_id=identity, both=both)
     trace.attach(monkeypatch)
 
     async with (

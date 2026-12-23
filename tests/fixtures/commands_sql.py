@@ -25,6 +25,7 @@ class StatementSample:
     kw_only=True,
 )
 class CommandSqlTrace:
+    lookups: list[tuple[str, list[str]]] = field(default_factory=list)
     samples: list[StatementSample] = field(default_factory=list)
     active: bool = False
     types: float = 0
@@ -40,7 +41,10 @@ class CommandSqlTrace:
         async def measured_types(*args: Any, **kwargs: Any) -> Any:
             begin = monotonic()
             try:
-                return await introspect(*args, **kwargs)
+                result = await introspect(*args, **kwargs)
+                names = sorted(row["name"] for row in result[0])
+                self.lookups.append(("process" if self.active else "before", names))
+                return result
             finally:
                 if self.active:
                     self.types += monotonic() - begin
@@ -100,6 +104,7 @@ class CommandSqlTrace:
 
         return {
             "sql": rows,
+            "lookups": self.lookups,
             "cpu_outside": round(
                 (self.cpu - sum(s.cpu for s in self.samples)) * 1000, 3
             ),

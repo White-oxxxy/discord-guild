@@ -33,6 +33,7 @@ async def ping(engine: AsyncEngine) -> int:
     kw_only=True,
 )
 class SetupTrace:
+    both: bool = False
     blocked_id: UUID | None = None
     durations: list[float] = field(default_factory=list)
     attempts: list[Connection] = field(default_factory=list)
@@ -53,8 +54,14 @@ class SetupTrace:
                 assert timeout == 2
                 self.attempts.append(connection)
 
+                if self.both:
+                    query += ", $2::outbox_message_status"
+                    args = (*args, "PENDING")
+
                 if self.blocked_id is not None:
-                    query += " FROM inbox_deliveries WHERE id=$2 FOR UPDATE"
+                    query += (
+                        f" FROM inbox_deliveries WHERE id=${len(args) + 1} FOR UPDATE"
+                    )
                     args = (*args, self.blocked_id)
 
             start = monotonic()

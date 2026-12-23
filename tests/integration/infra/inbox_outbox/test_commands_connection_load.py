@@ -17,10 +17,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
-from src.infra.adapters.inbox_outbox.connection import InboxConnectionInitializer
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
@@ -51,6 +51,8 @@ def cockroach_url(sql_cluster: SqlCluster) -> str:
     kw_only=True,
 )
 class DeliveryTiming:
+    checkout: float = 0
+    transaction: float = 0
     connect: float = 0
     setup: float = 0
     failed_claim: float = 0
@@ -81,6 +83,10 @@ async def deliver(
             processor = await scope.get(InboxProcessor)
 
             async with session.begin():
+                checkout = monotonic()
+                await session.connection()
+                transaction = monotonic()
+                timing.checkout += transaction - checkout
                 await session.execute(text(f"SET LOCAL statement_timeout='{limit}ms'"))
 
                 start = monotonic()
@@ -106,7 +112,9 @@ async def deliver(
                 sql.stop()
                 start = monotonic()
 
-            timing.commit = monotonic() - start
+            end = monotonic()
+            timing.commit = end - start
+            timing.transaction = end - transaction
             return limit
 
     pytest.fail("No delivery committed")
@@ -133,7 +141,11 @@ async def test_commands_pool_lifecycle(
         ("expand", 3),
     ] + [("reuse", 0)] * 8
 
-    modes = (True, False, False, True) * 2
+    modes = (False, True, True, False) * 2
+    for series, both in enumerate(modes):
+        with monkeypatch.context() as scoped:
+            await empty_polls(series, both, scoped)
+
     items = [member_observed]
     for index in range(1, len(phases) * len(modes)):
         items.append(
@@ -152,7 +164,7 @@ async def test_commands_pool_lifecycle(
         for item in items:
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
-    for series, prepare in enumerate(modes):
+    for series, both in enumerate(modes):
         offset = series * len(phases)
         with monkeypatch.context() as scoped:
             await run_series(
@@ -160,7 +172,7 @@ async def test_commands_pool_lifecycle(
                 migration_engine,
                 scoped,
                 series,
-                prepare,
+                both,
                 phases,
                 items[offset : offset + len(phases)],
             )
@@ -181,26 +193,52 @@ async def test_commands_pool_lifecycle(
         ) == 5 * len(items)
 
 
+async def empty_polls(
+    series: int,
+    both: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trace = SetupTrace(both=both)
+    trace.attach(monkeypatch)
+
+    async with create_container(process="commands") as app:
+        engine = await app.get(AsyncEngine)
+        for index in range(5):
+            if index:
+                await engine.dispose()
+
+            for fresh in (True, False):
+                start = monotonic()
+                async with app() as scope:
+                    processor = await scope.get(ResilientInboxProcessor[InboxProcessor])
+                    assert await processor.process_next(delay_ms=2000) is None
+
+                elapsed = (monotonic() - start) * 1000
+                assert len(trace.attempts) == index + 1
+                print(
+                    f"phase=empty series={series} both={int(both)} fresh={int(fresh)} ms={elapsed:.3f}",
+                    flush=True,
+                )
+
+    assert all(conn.is_closed() for conn in trace.attempts)
+
+
 async def run_series(
     sql_cluster: SqlCluster,
     migration_engine: AsyncEngine,
     monkeypatch: pytest.MonkeyPatch,
     series: int,
-    prepare: bool,
+    both: bool,
     phases: list[tuple[str, int]],
     items: list[GuildMemberObservedIntegrationEvent],
 ) -> None:
-    trace = SetupTrace()
+    trace = SetupTrace(both=both)
     trace.attach(monkeypatch)
     connected = 0
     connections: list[Connection] = []
 
     async with asyncio.timeout(150), create_container(process="commands") as app:
         engine = await app.get(AsyncEngine)
-
-        if not prepare:
-            initializer = await app.get(InboxConnectionInitializer)
-            event.remove(engine.sync_engine, "connect", initializer.connect)
 
         sql = CommandSqlTrace()
         sql.attach(engine, monkeypatch)
@@ -221,9 +259,8 @@ async def run_series(
             nonlocal connected
             connected += 1
             connections.append(dbapi.driver_connection)
-            if prepare:
-                assert len(trace.attempts) == connected
-                assert trace.attempts[-1] is dbapi.driver_connection
+            assert len(trace.attempts) == connected
+            assert trace.attempts[-1] is dbapi.driver_connection
 
         for (phase, held), item in zip(phases, items, strict=True):
             if phase == "reconnect":
@@ -235,6 +272,7 @@ async def run_series(
                 for _ in range(held):
                     await stack.enter_async_context(engine.connect())
 
+                sql.lookups.clear()
                 before = connected
                 timing = DeliveryTiming()
                 start = monotonic()
@@ -243,10 +281,10 @@ async def run_series(
                 created = connected - before
 
                 assert created == int(phase != "reuse")
-                if prepare and created:
+                if created:
                     timing.setup = trace.durations[-1]
 
-                timing.other = elapsed - sum(asdict(timing).values())
+                timing.other = elapsed - timing.checkout - timing.transaction
                 assert timing.other >= 0
                 timing.total = elapsed
                 values = {k: round(v * 1000, 3) for k, v in asdict(timing).items()}
@@ -257,10 +295,10 @@ async def run_series(
                     flush=True,
                 )
                 print(
-                    f"phase=delivery series={series} prepare={int(prepare)} stage={phase} limit={limit} ms={json.dumps(values)}",
+                    f"phase=delivery series={series} both={int(both)} stage={phase} limit={limit} ms={json.dumps(values)}",
                     flush=True,
                 )
 
     assert connected == 5
-    assert len(trace.attempts) == len(trace.durations) == (connected if prepare else 0)
+    assert len(trace.attempts) == len(trace.durations) == connected
     assert all(conn.is_closed() for conn in connections)
