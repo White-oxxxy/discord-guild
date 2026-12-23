@@ -33,6 +33,7 @@ from tests.factories.observations import member_update
 from tests.fixtures.kafka import configure_processes
 from tests.fixtures.member_reassessment import prepare_reassessment
 from tests.fixtures.metrics import read_metrics
+from tests.fixtures.node_memory import sample_nodes
 from tests.fixtures.sql_cluster import SqlCluster
 from tests.fixtures.taskiq import taskiq_processes
 
@@ -81,21 +82,30 @@ def _memory(cluster: SqlCluster) -> float:
     return sum(float(size[:-3]) * {"MiB": 1, "GiB": 1024}[size[-3:]] for size in sizes)
 
 
-async def _nodes(engine: AsyncEngine, phase: str, offset: int) -> None:
+async def _nodes(
+    engine: AsyncEngine, phase: str, offset: int, cluster: SqlCluster | None = None
+) -> None:
     async with engine.connect() as connection:
         rows = await connection.execute(
             text("""
-            SELECT node_id, updated_at, metrics
+            SELECT node_id, address, updated_at, metrics
             FROM crdb_internal.kv_node_status ORDER BY node_id
         """)
         )
 
+    samples = None
+    if cluster is not None and sys.platform == "linux":
+        samples = await asyncio.to_thread(sample_nodes, cluster.project)
+
     nodes = []
-    for node, updated, metrics in rows:
+    for node, address, updated, metrics in rows:
+        host = address.split(":")[0]
         values = json.loads(metrics) if isinstance(metrics, str) else metrics
         nodes.append(
             {
                 "node": node,
+                "host": host,
+                **({"linux": samples.pop(host)} if samples is not None else {}),
                 "updated": updated.isoformat(),
                 "connections": values["sql.conns"],
                 "gc": values["sys.gc.count"],
@@ -120,13 +130,13 @@ async def _nodes(engine: AsyncEngine, phase: str, offset: int) -> None:
     print(json.dumps({"phase": phase, "offset": offset, "nodes": nodes}), flush=True)
 
 
-async def _gc_control(engine: AsyncEngine, total: int) -> None:
+async def _gc_control(engine: AsyncEngine, total: int, cluster: SqlCluster) -> None:
     await engine.dispose()
     start = monotonic()
 
     for offset in range(0, 1801, 5):
         await asyncio.sleep(max(0, start + offset - monotonic()))
-        await _nodes(engine, "gc_control", offset)
+        await _nodes(engine, "gc_control", offset, cluster)
 
     await _drain(engine, total)
     async with engine.connect() as connection:
@@ -389,7 +399,7 @@ backlog_interval_seconds = 1
             print(f"phase={phase} waits={await _waits(engine, begin, end)}", flush=True)
 
     if GC_CONTROL:
-        await _gc_control(engine, total)
+        await _gc_control(engine, total, sql_cluster)
 
     elif MEMORY:
         await engine.dispose()
