@@ -38,7 +38,7 @@ async def filter_active(processor: InboxProcessor) -> None:
     )
 
     async with processor._transaction():
-        active = set((await inbox._session.execute(query)).tuples().all())
+        active = {tuple(row) for row in await inbox._session.execute(query)}
 
     for candidate in keys:
         if not buffer:

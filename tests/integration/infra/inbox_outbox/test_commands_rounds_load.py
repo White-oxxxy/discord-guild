@@ -212,7 +212,7 @@ async def test_rounds(
         await run(warmup)
 
         for repeat, ordering in enumerate(permutations(modes)):
-            for shape in ("single", "mixed", "dense", "locked"):
+            for shape in ("locked", "single", "mixed", "dense"):
                 for mode in ordering:
                     wave += 1
                     items = workload(member_observed, wave, shape)
@@ -231,14 +231,20 @@ async def test_rounds(
                         )
                         if shape == "locked":
                             async with migration_engine.connect() as blocker:
-                                locked = await blocker.scalars(
-                                    select(InboxDeliveryModel.id)
-                                    .where(
-                                        InboxDeliveryModel.event_id == items[0].event_id
+                                row = InboxDeliveryModel
+                                ids = await blocker.scalars(
+                                    select(row.id).where(
+                                        row.event_id == items[0].event_id
                                     )
+                                )
+                                targets = set(ids)
+                                assert len(targets) == 2
+                                locked = await blocker.scalars(
+                                    select(row.id)
+                                    .where(row.id.in_(targets))
                                     .with_for_update()
                                 )
-                                assert len(locked.all()) == 2
+                                assert set(locked) == targets
                                 data = await run(items[1:-1])
                                 await blocker.rollback()
 
