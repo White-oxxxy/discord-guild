@@ -50,7 +50,7 @@ async def measure_head(
 
     async with reader.begin():
         await reader.execute(text("SET LOCAL statement_timeout='2s'"))
-        result = await reader.exec_driver_sql("EXPLAIN ANALYZE " + sql, params)
+        result = await reader.exec_driver_sql("EXPLAIN " + sql, params)
         plan = " ".join(result.scalars())
     print(f"phase=head {label} ms={samples} plan={plan}", flush=True)
 
