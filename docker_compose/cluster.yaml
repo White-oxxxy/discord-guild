@@ -60,6 +60,7 @@ services:
             sleep 1
           done
         done
+        cockroach sql --insecure --host=crdb-1:26257 -e 'CREATE USER IF NOT EXISTS guild_probe'
 
   haproxy:
     profiles: [cluster]
