@@ -163,6 +163,9 @@ load-crdb-memory: _stand-host
 load-crdb-fallback: _stand-host
     GUILD_CRDB_FALLBACK=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_fallback_load.py
 
+load-crdb-pool: _stand-host
+    GUILD_CRDB_POOL=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_pool_load.py
+
 load-crdb-head: _stand-host
     GUILD_CRDB_HEAD=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/inbox_outbox/test_group_head_load.py
 
