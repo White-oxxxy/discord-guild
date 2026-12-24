@@ -20,6 +20,7 @@ def report_rates(
     empty = []
     conflicts = {"command": 0, "evidence": 0}
     failures = []
+    causes: Counter[str] = Counter()
     searches = {name: Counter[str]() for name in conflicts}
     lines = (line for path in paths for line in path.read_text().splitlines())
     for line in lines:
@@ -32,6 +33,9 @@ def report_rates(
                 calls=int(calls),
                 pages=int(pages),
             )
+        if parts and parts[0] == "cause" and float(parts[2]) >= origin:
+            _, sub, _, original, state, final_op = parts
+            causes[f"{sub}/{original}/{state}/{final_op}"] += 1
         if parts and parts[0] == "conflict" and float(parts[2]) >= origin:
             conflicts[parts[1]] += 1
             if len(parts) == 7:
@@ -70,6 +74,8 @@ def report_rates(
                 (pauses if parts[0] == "pause" else empty).append(overlap * 1000)
 
     assert len(stages) == len(commits)
+    if causes:
+        assert sum(causes.values()) == len(failures)
     depth = []
     age = []
     for second in range(1, 25):
@@ -87,6 +93,7 @@ def report_rates(
         "rate": rate,
         "conflicts": conflicts,
         "failures": failures,
+        "causes": causes,
         "searches": searches,
         "elapsed": max(records["command", key][1] for key in commits) - origin,
         "locked": locked,

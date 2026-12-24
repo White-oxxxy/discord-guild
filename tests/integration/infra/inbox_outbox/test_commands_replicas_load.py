@@ -30,7 +30,10 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
-from src.infra.db.models.directory import DirectoryObservationModel
+from src.infra.db.models.directory import (
+    DirectoryObservationModel,
+    DirectoryProgressModel,
+)
 from src.infra.db.models.event_store import (
     AggregateStreamModel,
     DomainEventModel,
@@ -286,6 +289,11 @@ async def test_replicas(
         assert sql and os.getenv("GUILD_STORE_SQL") == "1"
         comparison = [(rate, True) for rate in (6, 10, 15, 20, 20, 15, 10, 6)]
 
+    compare_progress = profile_handler and os.getenv("GUILD_COMPARE_PROGRESS") == "1"
+    if compare_progress:
+        comparison = [(10, False), (10, True), (15, True), (15, False)]
+        comparison += comparison[::-1]
+
     latency = compare_search and os.getenv("GUILD_SEARCH_LATENCY") == "1"
     if latency:
         comparison = [(10, split) for _, split in comparison]
@@ -312,7 +320,8 @@ async def test_replicas(
         if (sql or concurrent) and not scaling:
             rate, deferred = comparison[series]
             locked = False
-        split = compare_search and deferred
+        read_first = compare_progress and deferred
+        split = compare_search and (compare_progress or deferred)
         batch = compare and deferred
         fast_open = compare_open and deferred
         shared_profiles = concurrent and (compare_search or not diagnose or deferred)
@@ -392,6 +401,9 @@ async def test_replicas(
                             if compare_search and not split
                             else "split-search",
                             "short-idle" if idle == 100 else "normal-idle",
+                            "insert-first"
+                            if compare_progress and not read_first
+                            else "read-first",
                             stdout=log,
                         )
                     )
@@ -605,6 +617,17 @@ async def test_replicas(
                 records["command", i][1] for i in commits
             )
         assert len(records) == len(published) * 2
+        if compare_progress:
+            async with session.begin():
+                progress = DirectoryProgressModel
+                expected = {str(base + key): value for key, value in groups.items()}
+                actual = await session.execute(
+                    select(progress.guild_id, progress.applied_position).where(
+                        progress.guild_id.in_(list(expected))
+                    )
+                )
+                assert dict(actual.all()) == expected
+
         if latency:
             report_latency(paths, series, split, idle, origin, commits, records)
         for sub in ("command", "evidence"):
@@ -635,6 +658,10 @@ async def test_replicas(
                 variant = f"outbox series={series} batch={int(batch)}"
                 if compare_open:
                     variant = f"open series={series} fast={int(fast_open)}"
+                elif compare_progress:
+                    variant = (
+                        f"progress_sql series={series} read_first={int(read_first)}"
+                    )
                 elif compare_search:
                     variant = f"search series={series} split={int(split)}"
                 elif diagnose:

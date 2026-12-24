@@ -1,11 +1,14 @@
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
+from typing import Any
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import Select, func, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.application.command.coverage.check import HistoryCoverageCheck
 from src.application.ports.readers.directory_position.reader import (
@@ -44,9 +47,14 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
     CollectionCoverageChangedIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.directory import DirectoryObservationModel
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
+from src.infra.db.models.directory import (
+    DirectoryObservationModel,
+    DirectoryProgressModel,
+)
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
+from src.infra.projections.directory import DirectoryPositionProjection
 from tests.factories.observations import member_update, role_update
 
 KEY = StreamKey(
@@ -807,3 +815,96 @@ async def test_missing_exit_retries_only_after_the_gap_closes(
 
     async with manager.transaction():
         assert await reader.applied_position("11") == 3
+
+
+async def test_progress_creation_race(
+    queue_request: AsyncContainer,
+    migration_engine: AsyncEngine,
+    role_observed: GuildRoleObservedIntegrationEvent,
+) -> None:
+    first = replace(role_observed, stream_position=1)
+    barrier = asyncio.Barrier(2)
+
+    async def write(event: GuildRoleObservedIntegrationEvent) -> None:
+        async with AsyncSession(migration_engine) as session:
+            projection = DirectoryPositionProjection(_session=session)
+            scalar = session.scalar
+            synchronized = False
+
+            async def read(statement: Any) -> Any:
+                nonlocal synchronized
+                value = await scalar(statement)
+                if isinstance(statement, Select) and not synchronized:
+                    assert value is None
+                    synchronized = True
+                    await barrier.wait()
+                return value
+
+            async def apply() -> None:
+                async with session.begin():
+                    await projection.apply(event)
+
+            with patch.object(session, "scalar", new=read):
+                await TransactionRetry().run(apply)
+            assert synchronized
+
+    async with asyncio.timeout(30), asyncio.TaskGroup() as group:
+        group.create_task(write(first))
+        group.create_task(write(role_update(first)))
+
+    session = await queue_request.get(AsyncSession)
+    async with session.begin():
+        assert (
+            await session.scalars(select(DirectoryProgressModel.applied_position))
+        ).one() == 2
+        assert set(
+            await session.scalars(select(DirectoryObservationModel.stream_position))
+        ) == {1, 2}
+
+
+async def test_progress_retries_gap_across_page_boundary(
+    queue_request: AsyncContainer,
+    role_observed: GuildRoleObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    projection = await queue_request.get(DirectoryPositionProjection)
+    reader = await queue_request.get(DirectoryPositionReader)
+    first = replace(role_observed, stream_position=1)
+    missing = role_update(first)
+    guild = first.guild_id
+
+    async with session.begin():
+        assert await projection.apply(first) == 1
+        session.add_all(
+            DirectoryObservationModel(
+                guild_id=guild,
+                stream_position=position,
+                event_id=uuid4(),
+                observation_id=uuid4(),
+                event_type=first.event_type,
+                command_applied=position != 516,
+            )
+            for position in range(3, 518)
+        )
+
+    attempts = 0
+
+    async def fill() -> None:
+        nonlocal attempts
+        async with session.begin():
+            assert await reader.applied_position(guild) == 1
+            assert await projection.apply(missing) == 515
+            assert await reader.applied_position(guild) == 515
+            attempts += 1
+            if attempts == 1:
+                await session.execute(
+                    text("SELECT crdb_internal.force_retry('1h'::INTERVAL)")
+                )
+
+    await TransactionRetry().run(fill)
+    assert attempts == 2
+
+    async with session.begin():
+        assert await reader.applied_position(guild) == 515
+        entries = select(func.count()).select_from(DirectoryObservationModel)
+        assert await session.scalar(entries) == 517

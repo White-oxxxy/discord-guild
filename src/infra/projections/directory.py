@@ -214,16 +214,7 @@ class DirectoryPositionProjection:
 
     async def _advance(self, guild_id: str, position: Decimal) -> int | None:
         progress = DirectoryProgressModel
-        await self._session.execute(
-            insert(progress)
-            .values(guild_id=guild_id, applied_position=0)
-            .on_conflict_do_nothing()
-        )
-        current = await self._session.scalar(
-            select(progress.applied_position)
-            .where(progress.guild_id == guild_id)
-            .with_for_update()
-        )
+        current = await self._lock_progress(guild_id)
 
         if current is None or position != current + 1:
             return None
@@ -237,6 +228,30 @@ class DirectoryPositionProjection:
         )
 
         return int(through)
+
+    async def _lock_progress(self, guild_id: str) -> Decimal | None:
+        progress = DirectoryProgressModel
+        locked = (
+            select(progress.applied_position)
+            .where(progress.guild_id == guild_id)
+            .with_for_update()
+        )
+        current = await self._session.scalar(locked)
+
+        if current is not None:
+            return current
+
+        created = await self._session.scalar(
+            insert(progress)
+            .values(guild_id=guild_id, applied_position=0)
+            .on_conflict_do_nothing()
+            .returning(progress.applied_position)
+        )
+
+        if created is not None:
+            return created
+
+        return await self._session.scalar(locked)
 
     async def _contiguous_end(self, guild_id: str, position: Decimal) -> Decimal:
         receipt = DirectoryObservationModel

@@ -8,12 +8,15 @@ from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
+from decimal import Decimal
 from time import monotonic
 from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
 from sqlalchemy import event as sql_event
+from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine
@@ -45,6 +48,8 @@ from src.infra.adapters.message_broker.integration_events.base import (
 )
 from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from src.infra.db.availability import DatabaseFailureClassifier
+from src.infra.db.models.directory import DirectoryProgressModel
+from src.infra.projections.directory import DirectoryPositionProjection
 from tests.factories.command_sql import (
     STORE_SQL,
     CommandTrace,
@@ -80,6 +85,17 @@ async def run(rounds: int) -> None:
     latency = os.getenv("GUILD_SEARCH_LATENCY") == "1"
     counts = ContextVar[Counter[str] | None]("counts", default=None)
 
+    first_failure = ContextVar[tuple[str, str] | None]("first_failure", default=None)
+
+    def capture_failure(context: Any) -> None:
+        if first_failure.get() is not None:
+            return
+
+        sql = context.statement
+        operation = statement_key(sql) if sql else phase.get()
+        code = getattr(context.original_exception, "sqlstate", None) or "unknown"
+        first_failure.set((operation, code))
+
     def cursor(
         connection: Connection,
         cursor: Any,
@@ -109,6 +125,7 @@ async def run(rounds: int) -> None:
     def transaction_phases() -> Iterator[None]:
         if compare_search:
             sql_event.listen(Engine, "before_cursor_execute", cursor)
+        sql_event.listen(Engine, "handle_error", capture_failure)
         sql_event.listen(Engine, "begin", begin)
         sql_event.listen(Engine, "commit", commit)
         try:
@@ -118,6 +135,7 @@ async def run(rounds: int) -> None:
                 sql_event.remove(Engine, "before_cursor_execute", cursor)
             sql_event.remove(Engine, "commit", commit)
             sql_event.remove(Engine, "begin", begin)
+            sql_event.remove(Engine, "handle_error", capture_failure)
 
     trace_result = ContextVar[CommandTrace]("trace_result")
     evidence = asyncio.Event()
@@ -186,6 +204,7 @@ async def run(rounds: int) -> None:
         if latency and (sample := timing.get()) is not None:
             sample.missed_at = None
         if diagnose:
+            first_failure.set(None)
             delivery.set(None)
             phase.set("claim")
         attempts.set(attempts.get() + 1)
@@ -219,10 +238,21 @@ async def run(rounds: int) -> None:
                             )
                             else "control"
                         )
+                stamp = monotonic()
+                original, state = first_failure.get() or ("unknown", "unknown")
+                print(
+                    "cause",
+                    processor.subscription.value,
+                    stamp,
+                    original,
+                    state,
+                    operation,
+                    flush=True,
+                )
                 print(
                     "conflict",
                     processor.subscription.value,
-                    monotonic(),
+                    stamp,
                     phase.get(),
                     operation,
                     attempts.get(),
@@ -361,6 +391,21 @@ async def run(rounds: int) -> None:
         stream = await open_stream(adapter, key)
         return StreamOpenResult(aggregate_id=stream.aggregate_id, created=False)
 
+    async def insert_first(
+        projection: DirectoryPositionProjection, guild_id: str
+    ) -> Decimal | None:
+        progress = DirectoryProgressModel
+        await projection._session.execute(
+            insert(progress)
+            .values(guild_id=guild_id, applied_position=0)
+            .on_conflict_do_nothing()
+        )
+        return await projection._session.scalar(
+            select(progress.applied_position)
+            .where(progress.guild_id == guild_id)
+            .with_for_update()
+        )
+
     async def separate_saves(
         handler: ObserveGuildMemberCommandHandler,
         observation_id: UUID,
@@ -372,6 +417,9 @@ async def run(rounds: int) -> None:
         return await handler._save(observation_id, member)
 
     with (
+        patch.object(DirectoryPositionProjection, "_lock_progress", insert_first)
+        if "insert-first" in sys.argv
+        else nullcontext(),
         patch.object(InboxProcessor, "_search", combined_search)
         if "combined-search" in sys.argv
         else nullcontext(),

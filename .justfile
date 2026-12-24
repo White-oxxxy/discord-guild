@@ -167,6 +167,10 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-directory-progress: _stand-host
+    just feature tests/integration/infra/inbox_outbox/test_directory_positions.py tests/integration/infra/inbox_outbox/test_evidence_subscription.py tests/integration/infra/inbox_outbox/test_transaction_retry.py
+    GUILD_COMPARE_PROGRESS=1 just load-handler-profile
+
 load-handler-profile: _stand-host
     GUILD_HANDLER_PROFILE=1 GUILD_SQL_PHASES=1 GUILD_STORE_SQL=1 GUILD_COMPARE_SEARCH=1 just load-evidence-conflicts
 
