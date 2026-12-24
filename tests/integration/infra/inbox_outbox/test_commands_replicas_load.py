@@ -253,6 +253,7 @@ async def test_replicas(
     ]
     sql = rates and os.getenv("GUILD_SQL_PHASES") == "1"
     compare = sql and os.getenv("GUILD_COMPARE_OUTBOX") == "1"
+    compare_open = sql and os.getenv("GUILD_COMPARE_OPEN") == "1"
     comparison = [(10, False), (10, True), (15, True), (15, False)]
     comparison += comparison[::-1]
     profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
@@ -264,7 +265,8 @@ async def test_replicas(
             rate, deferred = comparison[series]
             locked = False
         batch = compare and deferred
-        if compare:
+        fast_open = compare_open and deferred
+        if compare or compare_open:
             deferred = False
 
         config_path.write_text(
@@ -323,6 +325,9 @@ async def test_replicas(
                             "tests.factories.round_worker",
                             str(rounds),
                             "separate" if compare and not batch else "batch",
+                            "read-always"
+                            if compare_open and not fast_open
+                            else "normal",
                             stdout=log,
                         )
                     )
@@ -536,14 +541,16 @@ async def test_replicas(
                         assert entered >= released[identity]
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
 
-            if compare:
+            if compare or compare_open:
                 latency = [
                     round(1000 * (records[sub, i][1] - t), 3)
                     for i, t in commits.items()
                 ]
                 pending = sum(records[sub, i][1] > origin + 24 for i in commits)
                 print(
-                    f"phase=outbox series={series} batch={int(batch)} sub={sub} pending={pending} ms={json.dumps(latency)}",
+                    f"phase=open series={series} fast={int(fast_open)} sub={sub} pending={pending} ms={json.dumps(latency)}"
+                    if compare_open
+                    else f"phase=outbox series={series} batch={int(batch)} sub={sub} pending={pending} ms={json.dumps(latency)}",
                     flush=True,
                 )
 

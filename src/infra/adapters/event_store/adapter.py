@@ -27,6 +27,7 @@ from src.domain.event_store.base import (
     SequenceEntry,
     StreamAppend,
     StreamKey,
+    StreamOpenResult,
 )
 from src.domain.event_store.exception import (
     InvalidEventBatchException,
@@ -81,9 +82,9 @@ class SQLAlchemyEventStoreAdapter(EventStore):
         return EntityIdValue(aggregate_id) if aggregate_id is not None else None
 
     @override
-    async def get_or_create_stream(self, key: StreamKey) -> EntityIdValue:
+    async def open_stream(self, key: StreamKey) -> StreamOpenResult:
         with LogContext(
-            operation="event_store.get_or_create_stream",
+            operation="event_store.open_stream",
             aggregate_type=key.aggregate_type.value,
             guild_id=key.guild_id,
         ):
@@ -111,7 +112,7 @@ class SQLAlchemyEventStoreAdapter(EventStore):
                 if existing is None:
                     raise OptimisticLockException()
 
-                return existing
+                return StreamOpenResult(aggregate_id=existing, created=False)
 
             logger.debug(
                 msg="Event store: created aggregate stream",
@@ -121,7 +122,10 @@ class SQLAlchemyEventStoreAdapter(EventStore):
                 },
             )
 
-            return EntityIdValue(aggregate_id)
+            return StreamOpenResult(
+                aggregate_id=EntityIdValue(aggregate_id),
+                created=True,
+            )
 
     @override
     async def has_observation(

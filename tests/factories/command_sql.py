@@ -143,7 +143,7 @@ def command_sql(enabled: bool) -> Iterator[None]:
         (ConfirmMemberPresenceHandler, "handle", "confirm"),
         (EventBusAdapter, "publish", "outbox"),
         (EventSequences, "append", "sequence"),
-        (store, "get_or_create_stream", "stream"),
+        (store, "open_stream", "stream"),
         (store, "save_batch", "write"),
     ]
     for method in (

@@ -84,6 +84,16 @@ class StreamKey(CompositeValueObject):
     slots=True,
     kw_only=True,
 )
+class StreamOpenResult:
+    aggregate_id: EntityIdValue
+    created: bool
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
 class StreamAppend:
     events: list[DomainEvent]
     expected_version: AggregateVersion
@@ -109,8 +119,12 @@ class EventStore(ABC):
         raise NotImplementedError()
 
     @abstractmethod
-    async def get_or_create_stream(self, key: StreamKey) -> EntityIdValue:
+    async def open_stream(self, key: StreamKey) -> StreamOpenResult:
         raise NotImplementedError()
+
+    async def get_or_create_stream(self, key: StreamKey) -> EntityIdValue:
+        stream = await self.open_stream(key)
+        return stream.aggregate_id
 
     @abstractmethod
     async def has_observation(

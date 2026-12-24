@@ -76,7 +76,7 @@ async def test_invalid_coverage_rejected_before_stream_lookup(
         await handler.handle(event)
 
     assert raised.value.event_id == event.event_id
-    store.get_or_create_stream.assert_not_awaited()
+    store.open_stream.assert_not_awaited()
     store.save.assert_not_awaited()
 
 

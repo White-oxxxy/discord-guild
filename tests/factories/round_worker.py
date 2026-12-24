@@ -13,7 +13,9 @@ from uuid import UUID
 from src.bootstrap.commands import InboxRunner
 from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
+from src.domain.event_store.base import StreamKey, StreamOpenResult
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
+from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
 from src.infra.adapters.inbox_outbox.message import (
@@ -182,7 +184,18 @@ async def run(rounds: int) -> None:
         for event in events:
             await adapter.add(event)
 
+    open_stream = SQLAlchemyEventStoreAdapter.open_stream
+
+    async def read_always(
+        adapter: SQLAlchemyEventStoreAdapter, key: StreamKey
+    ) -> StreamOpenResult:
+        stream = await open_stream(adapter, key)
+        return StreamOpenResult(aggregate_id=stream.aggregate_id, created=False)
+
     with (
+        patch.object(SQLAlchemyEventStoreAdapter, "open_stream", read_always)
+        if "read-always" in sys.argv
+        else nullcontext(),
         patch.object(SQLAlchemyOutboxAdapter, "add_many", separate)
         if "separate" in sys.argv
         else nullcontext(),

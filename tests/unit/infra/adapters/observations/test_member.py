@@ -111,4 +111,4 @@ async def test_reject_invalid_observation(
 
         assert error.value.event_id == event.event_id
 
-    store.get_or_create_stream.assert_not_awaited()
+    store.open_stream.assert_not_awaited()

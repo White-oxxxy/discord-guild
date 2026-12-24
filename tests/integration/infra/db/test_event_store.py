@@ -8,7 +8,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from dishka import AsyncContainer
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
@@ -26,7 +26,12 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
 )
 from src.domain.event.role import GuildRoleDeletedDomainEvent
-from src.domain.event_store.base import AggregateType, EventStore, StreamKey
+from src.domain.event_store.base import (
+    AggregateType,
+    EventStore,
+    StreamKey,
+    StreamOpenResult,
+)
 from src.domain.event_store.exception import (
     CorruptedStreamException,
     InvalidEventBatchException,
@@ -44,6 +49,7 @@ from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.infra.adapters.event_store.exception import EventStoreIntegrityException
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.models.event_store import AggregateStreamModel, DomainEventModel
 from src.infra.db.policies.stream import StreamKeyPolicy
 from tests.factories.event_store import make_event_model, make_stream
@@ -225,6 +231,92 @@ async def test_stream_identity(store: EventStore) -> None:
 
     assert await store.get_or_create_stream(other) != stream_id
     assert await store.get_or_create_stream(PROFILE) != stream_id
+
+
+async def test_open_stream_reports_only_its_own_insert(
+    store: EventStore,
+    session: AsyncSession,
+) -> None:
+    async with session.begin():
+        created = await store.open_stream(MEMBER)
+        assert created.created
+        existing = await store.open_stream(MEMBER)
+        assert existing == StreamOpenResult(
+            aggregate_id=created.aggregate_id, created=False
+        )
+        assert await store.get_or_create_stream(MEMBER) == created.aggregate_id
+
+    async with session.begin():
+        assert await store.open_stream(MEMBER) == existing
+        assert await store.load(existing.aggregate_id) == []
+        assert (await store.open_stream(PROFILE)).created
+
+
+async def test_concurrent_open_stream(
+    container: AsyncContainer,
+    session: AsyncSession,
+    store: EventStore,
+) -> None:
+    barrier = asyncio.Barrier(2)
+
+    async def open_once() -> StreamOpenResult:
+        async with (
+            AsyncSession(session.bind) as writer,
+            container(context={AsyncSession: writer}) as request,
+        ):
+            repository = await request.get(EventStore)
+
+            async def attempt() -> StreamOpenResult:
+                async with writer.begin():
+                    return await repository.open_stream(MEMBER)
+
+            await barrier.wait()
+            return await TransactionRetry().run(attempt)
+
+    async with asyncio.timeout(30):
+        first, second = await asyncio.gather(open_once(), open_once())
+
+    assert first.created != second.created
+    assert first.aggregate_id == second.aggregate_id == await store.find_stream(MEMBER)
+
+
+async def test_open_stream_rechecks_creation_after_serialization_failure(
+    container: AsyncContainer,
+    session: AsyncSession,
+    store: EventStore,
+) -> None:
+    attempts: list[StreamOpenResult] = []
+    competing: list[StreamOpenResult] = []
+
+    async def attempt() -> StreamOpenResult:
+        if len(attempts) == 1:
+            async with (
+                AsyncSession(session.bind) as writer,
+                container(context={AsyncSession: writer}) as request,
+                writer.begin(),
+            ):
+                other = await request.get(EventStore)
+                competing.append(await other.open_stream(MEMBER))
+
+        async with session.begin():
+            result = await store.open_stream(MEMBER)
+            attempts.append(result)
+
+            if len(attempts) == 1:
+                await session.execute(
+                    text("SELECT crdb_internal.force_retry('1h'::INTERVAL)")
+                )
+
+            return result
+
+    result = await TransactionRetry().run(attempt)
+    assert len(attempts) == 2
+    assert attempts[0].created and competing[0].created
+    assert attempts[0].aggregate_id != competing[0].aggregate_id
+    assert result == StreamOpenResult(
+        aggregate_id=competing[0].aggregate_id, created=False
+    )
+    assert await store.find_stream(MEMBER) == result.aggregate_id
 
 
 async def test_member_history_and_reentry(
