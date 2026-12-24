@@ -73,7 +73,7 @@ async def test_invalid_role_command_before_loading_history(
     with pytest.raises(InvalidObservationException):
         await handler.handle(replace(command, **{name: value}))
 
-    store.get_or_create_stream.assert_not_awaited()
+    store.open_stream.assert_not_awaited()
 
 
 def test_role_snapshot_requires_reconciliation_and_sync(

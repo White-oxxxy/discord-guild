@@ -63,7 +63,11 @@ class ObservationHandler[T: HistoryCommand](BaseCommandHandler[T]):
         aggregate_type: type[A],
         observation_id: UUID,
     ) -> tuple[A, list[DomainEvent]] | None:
-        aggregate_id = await self._event_store.get_or_create_stream(key)
+        stream = await self._event_store.open_stream(key)
+        aggregate_id = stream.aggregate_id
+
+        if stream.created:
+            return aggregate_type(id=aggregate_id), []
 
         if await self._event_store.has_observation(aggregate_id, observation_id):
             return None

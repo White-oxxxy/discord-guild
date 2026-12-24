@@ -22,7 +22,12 @@ from src.application.command.member.validator import MemberCommandValidator
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
-from src.domain.event_store.base import EventStore
+from src.domain.event_store.base import (
+    AggregateType,
+    EventStore,
+    StreamKey,
+    StreamOpenResult,
+)
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.values.member.base import MemberKey, Source
@@ -93,7 +98,7 @@ async def test_invalid_observation(
     with pytest.raises(InvalidObservationException):
         await handler.handle(invalid)
 
-    store.get_or_create_stream.assert_not_awaited()
+    store.open_stream.assert_not_awaited()
     bus.publish.assert_not_awaited()
 
 
@@ -124,7 +129,9 @@ async def test_conflicting_snapshot_cannot_confirm_join_time(
         member.observe(event)
 
     store = AsyncMock(spec=EventStore)
-    store.get_or_create_stream.return_value = member.id
+    store.open_stream.return_value = StreamOpenResult(
+        aggregate_id=member.id, created=False
+    )
     store.has_observation.return_value = False
     store.load.return_value = member.pull_events()
     positions = AsyncMock()
@@ -228,3 +235,57 @@ async def test_live_and_late_join_after_time_revocation(
     assert isinstance(confirmation, MemberFactTimeConfirmedDomainEvent)
     assert confirmation.revision == revoked.revision + 1
     assert confirmation.occurred_at == exact
+
+
+@pytest.mark.parametrize(
+    ("created", "duplicate"), [(True, False), (False, False), (False, True)]
+)
+async def test_open_member_stream(
+    member: GuildMemberAggregate,
+    created: bool,
+    duplicate: bool,
+) -> None:
+    store = AsyncMock(spec=EventStore)
+    store.open_stream.return_value = StreamOpenResult(
+        aggregate_id=member.id, created=created
+    )
+    store.has_observation.return_value = duplicate
+    store.load.return_value = []
+    handler = ObserveGuildMemberCommandHandler(
+        _observations=MemberObservationFactory(),
+        _event_store=store,
+        _member_roles=AsyncMock(),
+        _positions=AsyncMock(),
+        _validator=MemberCommandValidator(),
+        _late=AsyncMock(),
+        _recovery=AsyncMock(),
+        _event_bus=AsyncMock(),
+    )
+    key = StreamKey(
+        aggregate_type=AggregateType.GUILD_MEMBER, guild_id="11", entity_id="22"
+    )
+    observation_id = uuid4()
+
+    result = await handler._load(key, GuildMemberAggregate, observation_id)
+
+    store.open_stream.assert_awaited_once_with(key)
+    if created:
+        store.has_observation.assert_not_awaited()
+    else:
+        store.has_observation.assert_awaited_once_with(member.id, observation_id)
+
+    if created or duplicate:
+        store.load.assert_not_awaited()
+    else:
+        store.load.assert_awaited_once_with(member.id)
+
+    if duplicate:
+        assert result is None
+        return
+
+    assert result is not None
+    aggregate, history = result
+    assert aggregate.id == member.id
+    assert aggregate.loaded_version == member.loaded_version
+    assert not history
+    assert not aggregate.pull_events()
