@@ -19,6 +19,7 @@ from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
     DirectoryEventConvertor,
 )
 from src.infra.adapters.inbox_outbox.exception.outbox import (
+    OutboxBatchIntegrityException,
     OutboxMessageAlreadyExistException,
 )
 from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
@@ -194,3 +195,45 @@ async def test_history_outbox_preserves_publication_metadata(
         message = outgoing.to_message(event)
         assert "correction_reason" not in message.payload
         assert outgoing.to_event(message) == event
+
+
+@pytest.mark.parametrize("failed", [False, True])
+async def test_batch_publication_logs_once(
+    failed: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    outbox = AsyncMock(spec=Outbox)
+    bus = EventBusAdapter(outbox, DirectoryEventConvertor())
+    member = make_membership_revision()
+    events = (member, make_role_revision(member))
+    error = OutboxBatchIntegrityException()
+
+    async def add_many(items: tuple[object, ...]) -> None:
+        assert len(items) == 2
+        assert get_contextvars() == {"operation": "event_bus.publish", "event_count": 2}
+        if failed:
+            raise error
+
+    outbox.add_many.side_effect = add_many
+
+    with (
+        LogContext(operation="outer"),
+        caplog.at_level(logging.DEBUG, logger=EventBusAdapter.__module__),
+    ):
+        await bus.publish(())
+        if failed:
+            with pytest.raises(OutboxBatchIntegrityException) as raised:
+                await bus.publish(events)
+            assert raised.value is error
+        else:
+            await bus.publish(events)
+
+        assert get_contextvars() == {"operation": "outer"}
+
+    outbox.add.assert_not_awaited()
+    outbox.add_many.assert_awaited_once()
+    (record,) = caplog.records
+    assert record.__dict__["event_count"] == 2
+    assert record.levelno == (logging.ERROR if failed else logging.DEBUG)
+    if failed:
+        assert record.__dict__["error_type"] == type(error).__name__

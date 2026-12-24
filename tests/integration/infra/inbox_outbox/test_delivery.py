@@ -45,6 +45,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 COMMAND = InboxSubscription.COMMAND
 
@@ -310,7 +311,7 @@ async def test_inbox_event_store_outbox_atomicity(
         subscription=COMMAND,
     )
 
-    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(processor) == MessageStatus.PROCESSED
     assert await processor.process_next() is None
 
     async with manager.transaction():
