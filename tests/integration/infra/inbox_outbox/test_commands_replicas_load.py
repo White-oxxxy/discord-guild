@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+import signal
 import sys
 from collections import Counter
 from dataclasses import replace
@@ -23,6 +24,7 @@ from src.infra.db.models.directory import DirectoryObservationModel
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.command_rates import report_rates
+from tests.factories.command_sql import report_sql
 from tests.fixtures.commands_connection import configure_commands
 from tests.fixtures.sql_cluster import SqlCluster
 
@@ -52,17 +54,25 @@ def memory(workers: list[asyncio.subprocess.Process]) -> list[float]:
 
 
 async def drained(
-    engine: AsyncEngine, workers: list[asyncio.subprocess.Process]
+    engine: AsyncEngine,
+    workers: list[asyncio.subprocess.Process],
+    *,
+    commands_only: bool = False,
 ) -> None:
+    pending = (
+        select(InboxDeliveryModel.id)
+        .where(InboxDeliveryModel.status != MessageStatus.PROCESSED)
+        .limit(1)
+    )
+    if commands_only:
+        pending = pending.where(
+            InboxDeliveryModel.subscription == InboxSubscription.COMMAND
+        )
     async with asyncio.timeout(150):
         while True:
             assert all(worker.returncode is None for worker in workers)
             async with engine.connect() as conn:
-                active = await conn.scalar(
-                    select(InboxDeliveryModel.id)
-                    .where(InboxDeliveryModel.status != MessageStatus.PROCESSED)
-                    .limit(1)
-                )
+                active = await conn.scalar(pending)
             if active is None:
                 return
             await asyncio.sleep(0.25)
@@ -146,10 +156,18 @@ async def test_replicas(
         (10, True),
         (10, False),
     ]
+    sql = rates and os.getenv("GUILD_SQL_PHASES") == "1"
+    comparison = [(10, False), (10, True), (15, True), (15, False)]
+    comparison += comparison[::-1]
     profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
 
     for series, (replicas, rounds) in enumerate(profiles):
         rate, locked = matrix[series] if rates else (10, True)
+        deferred = False
+        if sql:
+            rate, deferred = comparison[series]
+            locked = False
+
         config_path.write_text(
             config.replace(
                 "max_candidate_rounds = 2", f"max_candidate_rounds = {rounds}"
@@ -221,6 +239,13 @@ async def test_replicas(
             await asyncio.sleep(1)
             points.append(memory(workers))
 
+            if deferred:
+                workers[0].send_signal(signal.SIGUSR1)
+                async with asyncio.timeout(10):
+                    while "paused" not in paths[0].read_text().splitlines():
+                        assert workers[0].returncode is None
+                        await asyncio.sleep(0.05)
+
             origin = monotonic()
             cycles = 12 if rates else 24 if paced else 16
             for cycle in range(cycles):
@@ -285,7 +310,9 @@ async def test_replicas(
                                 elif tick == 7:
                                     identity = await send(200 + cycle, "rare")
                                 else:
-                                    identity = await send(tick, "hot")
+                                    identity = await send(
+                                        tick % 12 if sql else tick, "hot"
+                                    )
 
                             commits[identity] = monotonic()
                             if tick == 7:
@@ -329,6 +356,9 @@ async def test_replicas(
                 points.append(memory(workers))
 
             load_end = monotonic()
+            if deferred:
+                await drained(migration_engine, workers, commands_only=True)
+                workers[0].send_signal(signal.SIGUSR2)
             await drained(migration_engine, workers)
             await asyncio.sleep(3)
             points.append(memory(workers))
@@ -378,6 +408,14 @@ async def test_replicas(
                 elif parts[0] == "peak":
                     peaks.append(int(parts[1]))
 
+        if sql:
+            report_sql(
+                paths[0].read_text().splitlines(), series, rate, deferred, origin
+            )
+            if deferred:
+                assert min(records["evidence", i][0] for i in commits) >= max(
+                    records["command", i][1] for i in commits
+                )
         assert len(records) == len(published) * 2
         for sub in ("command", "evidence"):
             timings: dict[str, list[float]] = {"loaded": [], "idle": [], "rare": []}

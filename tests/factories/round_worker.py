@@ -1,4 +1,5 @@
 import asyncio
+import json
 import logging
 import os
 import signal
@@ -24,6 +25,7 @@ from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
+from tests.factories.command_sql import CommandTrace, command_sql, current
 
 
 async def run(rounds: int) -> None:
@@ -36,6 +38,14 @@ async def run(rounds: int) -> None:
     attempt = InboxProcessor._process_next
     poll = ResilientInboxProcessor.process_next
     rates = os.getenv("GUILD_RATES") == "1"
+    sql = os.getenv("GUILD_SQL_PHASES") == "1"
+    trace_result = ContextVar[CommandTrace]("trace_result")
+    evidence = asyncio.Event()
+    evidence.set()
+    if sql:
+        loop = asyncio.get_running_loop()
+        loop.add_signal_handler(signal.SIGUSR1, evidence.clear)
+        loop.add_signal_handler(signal.SIGUSR2, evidence.set)
     last_empty = ContextVar[float]("last_empty", default=0.0)
     final_start = ContextVar[float]("final_start")
     handled = ContextVar[tuple[float, float]]("handled")
@@ -64,7 +74,17 @@ async def run(rounds: int) -> None:
 
         async def timed(event: BaseIntegrationEvent) -> None:
             start = monotonic()
-            await original(event)
+            if sql and processor.subscription is InboxSubscription.COMMAND:
+                trace = CommandTrace()
+                token = current.set(trace)
+                try:
+                    await original(event)
+                    trace.switch("end")
+                    trace_result.set(trace)
+                finally:
+                    current.reset(token)
+            else:
+                await original(event)
             handled.set((start, monotonic()))
 
         processor._handle = timed
@@ -88,6 +108,11 @@ async def run(rounds: int) -> None:
         start = monotonic()
         processor = handler._processor
         sub = processor.subscription.value
+        if sql and sub == "evidence" and not evidence.is_set():
+            print("paused", flush=True)
+            async with asyncio.timeout(240):
+                await evidence.wait()
+            start = monotonic()
         if rates and last_empty.get():
             print("pause", sub, last_empty.get(), start, flush=True)
             last_empty.set(0.0)
@@ -102,6 +127,19 @@ async def run(rounds: int) -> None:
         peak = max(peak, len(processor.selector.buffer._heads))
         if status == MessageStatus.PROCESSED:
             identity, entered = selected.get()
+            if sql and sub == "command":
+                samples = trace_result.get().samples
+                print(
+                    "sql",
+                    end,
+                    json.dumps(
+                        {
+                            name: [round(x, 4) for x in values]
+                            for name, values in samples.items()
+                        }
+                    ),
+                    flush=True,
+                )
             if rates:
                 print(
                     "stage",
@@ -126,6 +164,7 @@ async def run(rounds: int) -> None:
         return status
 
     with (
+        command_sql(sql),
         patch.object(SQLAlchemyInboxAdapter, "_claim_by_id", probe),
         patch.object(InboxProcessor, "_process_event", record),
         patch.object(InboxProcessor, "_process_next", count),

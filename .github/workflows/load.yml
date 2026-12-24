@@ -17,6 +17,7 @@ on:
           - load-commands-connection
           - load-commands-idle
           - load-commands-rounds
+          - load-commands-sql
           - load-commands-rates
           - load-commands-paced
           - load-commands-replicas
