@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.aggregates.profile.base import DiscordProfileAggregate
@@ -27,6 +28,7 @@ from src.domain.event_store.base import (
     SequenceEntry,
     StreamAppend,
     StreamKey,
+    StreamOpenResult,
 )
 from src.domain.event_store.exception import OptimisticLockException
 from src.domain.values.member.base import MemberKey
@@ -73,6 +75,7 @@ from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import observation
 from tests.factories.observations import member_update
 from tests.fixtures.inbox_outbox import process_after_rollback
+from tests.ioc.database import engine_provider
 
 type HistoryEvent = (
     GuildMembershipRecordedIntegrationEvent | GuildMemberRoleRecordedIntegrationEvent
@@ -624,18 +627,12 @@ async def test_member_and_profile_version_conflict_rolls_back_both(
         assert [item.stream_position for item in revisions] == [1, 2, 3]
 
 
-async def test_two_guilds_retry_shared_profile(
-    queue_request: AsyncContainer,
-    container: AsyncContainer,
-    migration_engine: AsyncEngine,
+def _other_guild(
     member_observed: GuildMemberObservedIntegrationEvent,
-) -> None:
-    session = await queue_request.get(AsyncSession)
-    store = await queue_request.get(EventStore)
-    other = replace(MEMBER, guild_id="55")
+) -> GuildMemberObservedIntegrationEvent:
     identity = uuid4()
     later = member_observed.observed_at + timedelta(seconds=1)
-    second = replace(
+    return replace(
         member_observed,
         event_id=uuid4(),
         aggregate_id=str(identity),
@@ -646,6 +643,19 @@ async def test_two_guilds_retry_shared_profile(
         accurate_at=later,
         discord_profile=ObservedDiscordProfile(username="alice_updated"),
     )
+
+
+async def test_two_guilds_retry_shared_profile(
+    queue_request: AsyncContainer,
+    container: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    store = await queue_request.get(EventStore)
+    other = replace(MEMBER, guild_id="55")
+    second = _other_guild(member_observed)
+    identity = second.observation_id
 
     async with session.begin():
         profile = await store.get_or_create_stream(PROFILE)
@@ -750,3 +760,187 @@ async def test_two_guilds_retry_shared_profile(
             await handler.handle(event)
 
     assert await verify(2) == ids
+
+
+async def test_concurrent_profile_creation_through_inbox(
+    queue_request: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    store = await queue_request.get(EventStore)
+    first = replace(
+        member_observed, stream_position=1, joined_at=member_observed.observed_at
+    )
+    events = (first, _other_guild(first))
+    ready = asyncio.Barrier(2)
+
+    async with session.begin():
+        assert await store.find_stream(PROFILE) is None
+        for event in events:
+            await inbox.add(event, subscription=COMMAND)
+
+    async def consume(request: AsyncContainer) -> StreamOpenResult:
+        repository = await request.get(EventStore)
+        processor = await request.get(InboxProcessor)
+        open_stream = repository.open_stream
+        waiting = True
+        result: StreamOpenResult | None = None
+
+        async def open_together(key: StreamKey) -> StreamOpenResult:
+            nonlocal waiting, result
+            if key != PROFILE:
+                return await open_stream(key)
+
+            if waiting:
+                waiting = False
+                await ready.wait()
+
+            result = await open_stream(key)
+            return result
+
+        with patch.object(repository, "open_stream", new=open_together):
+            assert await process_after_rollback(processor) == MessageStatus.PROCESSED
+
+        assert result is not None
+        return result
+
+    async with (
+        create_container(engine_provider(migration_engine)) as app,
+        app() as request,
+        asyncio.timeout(30),
+        asyncio.TaskGroup() as group,
+    ):
+        left = group.create_task(consume(queue_request))
+        right = group.create_task(consume(request))
+
+    assert left.result().created != right.result().created
+    profile = left.result().aggregate_id
+    assert right.result().aggregate_id == profile
+
+    async def verify(deliveries: set[UUID]) -> set[UUID]:
+        async with session.begin():
+            row = InboxDeliveryModel
+            states = (
+                await session.execute(
+                    select(row.event_id, row.status, row.failure_count).where(
+                        row.subscription == COMMAND
+                    )
+                )
+            ).all()
+            assert set(states) == {
+                (identity, MessageStatus.PROCESSED, 0) for identity in deliveries
+            }
+
+            assert await store.find_stream(PROFILE) == profile
+            history = await store.load(profile)
+            assert (
+                len(history)
+                == (await store.get_current_agg_version(profile)).value
+                == 2
+            )
+            state = DiscordProfileAggregate.rehydrate(history)
+            assert state.profile is not None
+            assert state.profile.username == "alice_updated"
+
+            for event in events:
+                member = await store.find_stream(
+                    replace(MEMBER, guild_id=event.guild_id)
+                )
+                assert member is not None
+                assert (
+                    len(await store.load(member))
+                    == (await store.get_current_agg_version(member)).value
+                    == 4
+                )
+                assert await store.has_observation(member, event.observation_id)
+                assert await store.has_observation(profile, event.observation_id)
+
+            entries = list(await session.scalars(select(EventSequenceEntryModel)))
+            assert sorted(
+                (entry.sequence_key, entry.position) for entry in entries
+            ) == [
+                (event.guild_id, position)
+                for event in events
+                for position in range(1, 4)
+            ]
+            ids = list(await session.scalars(select(OutboxMessageModel.event_id)))
+            assert len(ids) == len(set(ids)) == 10
+            assert {entry.id for entry in entries} <= set(ids)
+            return set(ids)
+
+    deliveries = {event.event_id for event in events}
+    ids = await verify(deliveries)
+    processor = await queue_request.get(InboxProcessor)
+
+    for event in events:
+        duplicate = replace(event, event_id=uuid4())
+        deliveries.add(duplicate.event_id)
+        async with session.begin():
+            await inbox.add(duplicate, subscription=COMMAND)
+
+        assert await processor.process_next() == MessageStatus.PROCESSED
+
+    assert await processor.process_next() is None
+    assert await verify(deliveries) == ids
+
+
+async def test_profile_open_conflict_defers_inbox_delivery(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(InboxProcessor)
+    store = await queue_request.get(EventStore)
+    open_stream = store.open_stream
+    attempts = 0
+
+    async with session.begin():
+        await inbox.add(member_observed, subscription=COMMAND)
+
+    async def conflict(key: StreamKey) -> StreamOpenResult:
+        nonlocal attempts
+        result = await open_stream(key)
+        if key == PROFILE:
+            attempts += 1
+            assert result.created
+            raise OptimisticLockException()
+
+        return result
+
+    with patch.object(store, "open_stream", new=conflict):
+        outcome = await processor.process_with_recovery(delay_ms=0)
+
+    assert attempts == 1
+    assert outcome in (DeferralOutcome.SAVED, DeferralOutcome.SKIPPED)
+    row = InboxDeliveryModel
+    async with session.begin():
+        delivery = (
+            await session.scalars(select(row).where(row.subscription == COMMAND))
+        ).one()
+        assert delivery.status == MessageStatus.PENDING
+        if outcome == DeferralOutcome.SAVED:
+            assert delivery.failure_count == 1
+            assert delivery.last_error_code == "OptimisticLockException"
+        else:
+            assert delivery.failure_count == 0
+            assert delivery.last_error_code is None
+
+        assert await store.find_stream(PROFILE) is None
+        assert await store.find_stream(MEMBER) is None
+        assert await session.scalar(select(EventSequenceEntryModel.id)) is None
+        assert await session.scalar(select(OutboxMessageModel.id)) is None
+
+    assert await process_after_rollback(processor) == MessageStatus.PROCESSED
+    assert await processor.process_next() is None
+
+    async with session.begin():
+        assert (
+            await session.scalar(select(row.status).where(row.subscription == COMMAND))
+            == MessageStatus.PROCESSED
+        )
+        assert await store.find_stream(PROFILE) is not None
+        assert await store.find_stream(MEMBER) is not None
+        assert len(set(await session.scalars(select(OutboxMessageModel.event_id)))) == 5
