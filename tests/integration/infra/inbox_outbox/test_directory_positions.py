@@ -56,6 +56,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.projections.directory import DirectoryPositionProjection
 from tests.factories.observations import member_update, role_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 KEY = StreamKey(
     aggregate_type=AggregateType.GUILD_HISTORY_COVERAGE,
@@ -632,7 +633,8 @@ async def test_late_join_rollback_leaves_position_open_for_retry(
         assert status == MessageStatus.PENDING
 
     retry = await queue_request.get(InboxProcessor)
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
+    assert await retry.process_next() is None
 
     async with manager.transaction():
         assert await reader.applied_position("11") == 3
