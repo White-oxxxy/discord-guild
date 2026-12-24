@@ -1,6 +1,6 @@
 from unittest.mock import patch
 
-from tests.factories.search_latency import simultaneous_pauses
+from tests.factories.search_latency import overlap_ms, simultaneous_pauses
 from tests.fixtures.search_latency import SearchTiming, page_started, timing
 
 
@@ -25,3 +25,9 @@ def test_only_first_page_after_miss_records_gap() -> None:
 
     assert sample.gaps == [[125.0, 3.0, 2.0]]
     assert timing.get() is None
+
+
+def test_worker_time_is_clipped_to_delivery_wait() -> None:
+    intervals = [(0.0, 1.25), (1.0, 3.0), (4.0, 5.0)]
+    assert overlap_ms(intervals, 1.0, 2.0) == 1250
+    assert overlap_ms(intervals, 3.0, 4.0) == 0

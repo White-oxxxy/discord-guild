@@ -19,6 +19,14 @@ def simultaneous_pauses(left: list[Interval], right: list[Interval]) -> list[Int
     return result
 
 
+def overlap_ms(intervals: list[Interval], start: float, end: float) -> float:
+    return round(
+        1000
+        * sum(max(0, min(end, right) - max(start, left)) for left, right in intervals),
+        3,
+    )
+
+
 def report_latency(
     paths: list[Path],
     series: int,
@@ -29,6 +37,9 @@ def report_latency(
     records: dict[tuple[str, UUID], tuple[float, float]],
 ) -> None:
     pauses: list[list[Interval]] = []
+    activity: dict[str, list[Interval]] = {
+        name: [] for name in ("pause", "empty", "retry", "claim", "processing")
+    }
     slots = []
     checkouts = []
     commits_ms = []
@@ -39,6 +50,18 @@ def report_latency(
             if line.startswith("pause command "):
                 start, end = map(float, line.split()[2:])
                 intervals.append((start, end))
+                activity["pause"].append((start, end))
+            elif line.startswith("empty command "):
+                start, end = map(float, line.split()[2:4])
+                activity["empty"].append((start, end))
+            elif line.startswith("stage command "):
+                fields = line.split()
+                start, final, entered = map(float, fields[3:6])
+                done = float(fields[9])
+                if int(fields[10]) > 1:
+                    activity["retry"].append((start, final))
+                activity["claim"].append((final, entered))
+                activity["processing"].append((entered, done))
             elif line.startswith("timing "):
                 _, timestamp, raw = line.split(maxsplit=2)
                 if float(timestamp) < origin:
@@ -60,11 +83,13 @@ def report_latency(
 
     both = simultaneous_pauses(*pauses)
     deliveries = []
+    workers = []
     for identity, created in commits.items():
         entered, done = records["command", identity]
-        asleep = sum(
-            max(0, min(entered, end) - max(created, start)) for start, end in both
-        )
+        asleep = overlap_ms(both, created, entered) / 1000
+        busy = [overlap_ms(periods, created, entered) for periods in activity.values()]
+        assert sum(busy) <= 2000 * max(0, entered - created) + 0.01
+        workers.append(busy)
         deliveries.append(
             [
                 round(1000 * value, 3)
@@ -81,5 +106,6 @@ def report_latency(
         "commit": commits_ms,
         "gaps": gaps,
         "deliveries": deliveries,
+        "workers": workers,
     }
     print("phase=latency " + json.dumps(data, separators=(",", ":")), flush=True)
