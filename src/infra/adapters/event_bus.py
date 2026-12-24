@@ -9,7 +9,6 @@ from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
 from src.infra.adapters.inbox_outbox.exception.outbox import OutboxException
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.log.constants import LogType
-from src.infra.adapters.log.context import LogContext
 from src.infra.adapters.log.events import event_log_context
 
 logger = logging.getLogger(__name__)
@@ -23,29 +22,34 @@ class EventBusAdapter(EventBus):
     @override
     async def publish(self, event: PublishedEvent | tuple[PublishedEvent, ...]) -> None:
         if isinstance(event, tuple):
-            if not event:
-                return
+            await self._outbox.add_many(
+                tuple(self._convertor.to_outbox_event(item) for item in event)
+            )
+            return
 
-            events = tuple(self._convertor.to_outbox_event(item) for item in event)
-            context = LogContext(operation="event_bus.publish", event_count=len(events))
-            details = {"event_count": len(events), "log_type": LogType.DEV}
-            write = self._outbox.add_many(events)
+        outbox_event = self._convertor.to_outbox_event(event)
 
-        else:
-            outgoing = self._convertor.to_outbox_event(event)
-            context = event_log_context(outgoing, operation="event_bus.publish")
-            details = {"event_name": type(outgoing).__name__, "log_type": LogType.DEV}
-            write = self._outbox.add(event=outgoing)
-
-        with context:
+        with event_log_context(outbox_event, operation="event_bus.publish"):
             try:
-                await write
+                await self._outbox.add(event=outbox_event)
 
             except OutboxException as err:
                 logger.exception(
                     msg="Event bus: Failed to send event to outbox",
-                    extra={**details, "error_type": type(err).__name__},
+                    extra={
+                        "event_name": type(outbox_event).__name__,
+                        "error_type": type(err).__name__,
+                        "log_type": LogType.DEV,
+                    },
                 )
+
                 raise
 
-            logger.debug(msg="Event sent to outbox", extra=details)
+            else:
+                logger.debug(
+                    msg="Event sent to outbox",
+                    extra={
+                        "event_name": type(outbox_event).__name__,
+                        "log_type": LogType.DEV,
+                    },
+                )
