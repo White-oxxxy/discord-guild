@@ -72,6 +72,7 @@ from src.infra.db.models.member_role import ActiveMemberRoleModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 from tests.ioc.database import engine_provider
 
 MEMBER = StreamKey(
@@ -334,7 +335,7 @@ async def test_revision_rollback_after_partial_outbox_write(
 
         assert await store.load(stream) == original
 
-    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(processor) == MessageStatus.PROCESSED
     assert await processor.process_next() is None
 
     async with session.begin():

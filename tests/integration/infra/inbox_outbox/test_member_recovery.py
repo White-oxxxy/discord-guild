@@ -31,6 +31,7 @@ from src.infra.adapters.observations.directory import DirectoryObservationHandle
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 
 async def _deliver(
@@ -181,7 +182,7 @@ async def test_retry_rollback_and_unresolved_gap_stop(
             "member:11:2",
         )
 
-    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(processor) == MessageStatus.PROCESSED
     assert await processor.process_next() == MessageStatus.FAILED
     assert await processor.process_next() is None
 

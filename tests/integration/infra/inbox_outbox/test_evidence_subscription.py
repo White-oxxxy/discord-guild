@@ -48,6 +48,7 @@ from src.infra.db.models.event_store import EventSequenceEntryModel
 from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 from tests.ioc.database import engine_provider
 
 COMMAND = InboxSubscription.COMMAND
@@ -120,7 +121,7 @@ async def test_independent_delivery_order_and_retry(
             == MessageStatus.PENDING
         )
 
-    assert await evidence.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(evidence) == MessageStatus.PROCESSED
     assert await evidence.process_next() is None
 
     if evidence_first:
@@ -559,7 +560,7 @@ async def test_second_delivery_confirms_repeated_join_atomically(
         )
         assert status == MessageStatus.PENDING
 
-    assert await late.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(late) == MessageStatus.PROCESSED
 
     async with session.begin():
         events = await store.load(stream)
