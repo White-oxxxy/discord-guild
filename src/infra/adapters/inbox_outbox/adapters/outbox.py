@@ -104,9 +104,13 @@ class SQLAlchemyOutboxAdapter(Outbox):
             )
 
     @override
-    async def get_next_pending(self) -> BaseIntegrationEvent | None:
+    async def get_next_pending(
+        self, *, excluded_types: tuple[str, ...] = ()
+    ) -> BaseIntegrationEvent | None:
         with LogContext(operation="outbox.get_next_pending"):
-            message_orm = await next_pending(self._session, OutboxMessageModel)
+            message_orm = await next_pending(
+                self._session, OutboxMessageModel, excluded_types=excluded_types
+            )
 
             if message_orm is None:
                 logger.debug(

@@ -8,6 +8,8 @@ from src.infra.db.models.outbox import OutboxMessageModel
 async def next_pending(
     session: AsyncSession,
     model: type[OutboxMessageModel],
+    *,
+    excluded_types: tuple[str, ...] = (),
 ) -> OutboxMessageModel | None:
     key = model.aggregate_id
     aggregate = (model.source_context, model.aggregate_type, key)
@@ -24,6 +26,9 @@ async def next_pending(
         .order_by(model.event_created_at, model.id)
         .limit(1)
     )
+
+    if excluded_types:
+        candidates = candidates.where(model.event_type.not_in(excluded_types))
 
     while (candidate := (await session.execute(candidates)).first()) is not None:
         statement = (
