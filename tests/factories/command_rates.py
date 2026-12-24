@@ -4,7 +4,7 @@ from uuid import UUID
 
 
 def report_rates(
-    path: Path,
+    paths: list[Path],
     series: int,
     rate: int,
     locked: bool,
@@ -17,8 +17,12 @@ def report_rates(
     stages = []
     pauses = []
     empty = []
-    for line in path.read_text().splitlines():
+    conflicts = {"command": 0, "evidence": 0}
+    lines = (line for path in paths for line in path.read_text().splitlines())
+    for line in lines:
         parts = line.split()
+        if parts and parts[0] == "conflict" and float(parts[2]) >= origin:
+            conflicts[parts[1]] += 1
         if len(parts) < 2 or parts[1] != "command":
             continue
 
@@ -63,6 +67,8 @@ def report_rates(
     data = {
         "series": series,
         "rate": rate,
+        "conflicts": conflicts,
+        "elapsed": max(records["command", key][1] for key in commits) - origin,
         "locked": locked,
         "lag": [
             round(1000 * (value - origin - i / rate), 2)

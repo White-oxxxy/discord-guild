@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-save-concurrent: _stand-host
+    GUILD_CONCURRENT_SAVE=1 just load-commands-rates
+
 load-profile-race: _stand-host
     just feature tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_transaction_retry.py
 

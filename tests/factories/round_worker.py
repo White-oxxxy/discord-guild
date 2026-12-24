@@ -35,6 +35,7 @@ from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
+from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from tests.factories.command_sql import STORE_SQL, CommandTrace, command_sql, current
 
 
@@ -108,7 +109,12 @@ async def run(rounds: int) -> None:
     async def count(processor: InboxProcessor) -> MessageStatus | None:
         attempts.set(attempts.get() + 1)
         final_start.set(monotonic())
-        return await attempt(processor)
+        try:
+            return await attempt(processor)
+        except Exception as error:
+            if rates and is_serialization_conflict(error):
+                print("conflict", processor.subscription.value, monotonic(), flush=True)
+            raise
 
     async def measure(
         handler: ResilientInboxProcessor[InboxProcessor], *, delay_ms: int

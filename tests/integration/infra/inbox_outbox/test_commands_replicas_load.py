@@ -254,15 +254,19 @@ async def test_replicas(
     sql = rates and os.getenv("GUILD_SQL_PHASES") == "1"
     compare = sql and os.getenv("GUILD_COMPARE_OUTBOX") == "1"
     compare_open = sql and os.getenv("GUILD_COMPARE_OPEN") == "1"
-    compare_save = sql and os.getenv("GUILD_COMPARE_SAVE") == "1"
+    concurrent = rates and os.getenv("GUILD_CONCURRENT_SAVE") == "1"
+    compare_save = concurrent or (sql and os.getenv("GUILD_COMPARE_SAVE") == "1")
     comparison = [(10, False), (10, True), (15, True), (15, False)]
     comparison += comparison[::-1]
     profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
 
+    if concurrent:
+        profiles = [(3, 2)] * len(comparison)
+
     for series, (replicas, rounds) in enumerate(profiles):
         rate, locked = matrix[series] if rates else (10, True)
         deferred = False
-        if sql:
+        if sql or concurrent:
             rate, deferred = comparison[series]
             locked = False
         batch = compare and deferred
@@ -287,7 +291,7 @@ async def test_replicas(
         probes: dict[tuple[str, UUID], list[float]] = {}
         base = 10000 + series * 1000
 
-        async def send(group: int, kind: str) -> UUID:
+        async def send(group: int, kind: str, *, shared: bool = False) -> UUID:
             number = len(observations) + 1
             identity = uuid4()
             observations.add(identity)
@@ -299,7 +303,7 @@ async def test_replicas(
                 aggregate_id=str(identity),
                 observation_id=identity,
                 guild_id=str(base + group),
-                user_id=str(100000 + number),
+                user_id=str(100000 + number - int(shared)),
                 source_key=f"session-1:{number}",
                 stream_position=groups[group],
                 accurate_at=when,
@@ -421,7 +425,9 @@ async def test_replicas(
                                     identity = await send(200 + cycle, "rare")
                                 else:
                                     identity = await send(
-                                        tick % 12 if sql else tick, "hot"
+                                        tick % 12 if sql or concurrent else tick,
+                                        "hot",
+                                        shared=concurrent and tick % 2 == 1,
                                     )
 
                             commits[identity] = monotonic()
@@ -518,6 +524,9 @@ async def test_replicas(
                 elif parts[0] == "peak":
                     peaks.append(int(parts[1]))
 
+        if concurrent:
+            assert errors == other == 0
+
         if sql:
             report_sql(
                 paths[0].read_text().splitlines(), series, rate, deferred, origin
@@ -564,7 +573,7 @@ async def test_replicas(
                 )
 
             if rates and sub == "command":
-                report_rates(paths[0], series, rate, locked, origin, commits, records)
+                report_rates(paths, series, rate, locked, origin, commits, records)
             elif paced and not rates:
                 report_paced(
                     series,
