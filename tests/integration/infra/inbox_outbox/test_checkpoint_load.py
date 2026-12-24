@@ -27,6 +27,42 @@ async def test_checkpoint_cost(
     size: int,
     handover: bool,
 ) -> None:
+    await compare_writes(
+        checkpoint_app,
+        migration_engine,
+        member_observed,
+        size,
+        handover=handover,
+        compare_bulk=False,
+    )
+
+
+@pytest.mark.parametrize("size", [1, 10, 50])
+async def test_batch_cost(
+    checkpoint_app: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    size: int,
+) -> None:
+    await compare_writes(
+        checkpoint_app,
+        migration_engine,
+        member_observed,
+        size,
+        handover=False,
+        compare_bulk=True,
+    )
+
+
+async def compare_writes(
+    checkpoint_app: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    size: int,
+    *,
+    handover: bool,
+    compare_bulk: bool,
+) -> None:
     statements = 0
 
     def count(*args: object) -> None:
@@ -42,8 +78,9 @@ async def test_checkpoint_cost(
 
     writer = CheckpointWriter(app=checkpoint_app, fenced=False)
 
-    for fenced in (False, True, True, False):
-        writer.fenced = fenced
+    for variant in (False, True, True, False):
+        writer.fenced = compare_bulk or variant
+        writer.bulk = compare_bulk and variant
         position = await writer.acquire()
 
         for index in range(110):
@@ -54,7 +91,7 @@ async def test_checkpoint_cost(
             if handover:
                 acquired = await writer.acquire()
                 assert acquired.offset == position.offset
-                assert acquired.epoch == position.epoch + int(fenced)
+                assert acquired.epoch == position.epoch + int(writer.fenced)
                 position = acquired
 
             position = await writer.store(position, events)
@@ -62,9 +99,9 @@ async def test_checkpoint_cost(
             total += size
 
             if index >= 10:
-                samples[fenced].append(elapsed)
-                calls[fenced] += statements - before
-                retries[fenced] += writer.retries
+                samples[variant].append(elapsed)
+                calls[variant] += statements - before
+                retries[variant] += writer.retries
 
             writer.retries = 0
 
@@ -78,16 +115,17 @@ async def test_checkpoint_cost(
                 await session.scalar(select(func.count()).select_from(model)) == total
             )
 
-    for fenced, durations in samples.items():
+    for variant, durations in samples.items():
         durations.sort()
         n = len(durations)
         assert n == 200
+        label = f"bulk={variant}" if compare_bulk else f"fenced={variant}"
         print(
-            f"\nphase=checkpoint size={size} handover={handover} fenced={fenced}"
+            f"\nphase=checkpoint size={size} handover={handover} {label}"
             f" n={n} events_s={size * n / sum(durations):.1f}"
             f" p50_ms={durations[ceil(n * 0.50) - 1] * 1000:.3f}"
             f" p95_ms={durations[ceil(n * 0.95) - 1] * 1000:.3f}"
             f" p99_ms={durations[ceil(n * 0.99) - 1] * 1000:.3f}"
-            f" sql_batch={calls[fenced] / n:.2f} retries={retries[fenced]}",
+            f" sql_batch={calls[variant] / n:.2f} retries={retries[variant]}",
             flush=True,
         )

@@ -5,12 +5,15 @@ from dishka import AsyncContainer
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
+from src.infra.db.convertors.inbox import InboxMessageModelConvertor
+from tests.factories.inbox_batch import BatchInbox
 from tests.factories.observations import member_update
 
 
@@ -49,6 +52,7 @@ class CheckpointWriter:
     app: AsyncContainer
     fenced: bool
     retries: int = 0
+    bulk: bool = False
 
     async def read(self, session: AsyncSession) -> Position:
         row = (
@@ -117,15 +121,26 @@ class CheckpointWriter:
 
             async with self.app() as scope:
                 session = await scope.get(AsyncSession)
-                inbox = await scope.get(Inbox)
 
                 async with session.begin():
                     if after_read is not None and attempts == 1:
                         assert await self.read(session) == expected
                         await after_read()
 
-                    for item in events:
-                        await inbox.add(item, subscription=InboxSubscription.COMMAND)
+                    if self.bulk:
+                        adapter = BatchInbox(
+                            session=session,
+                            mapper=await scope.get(InboxEventMapper),
+                            convertor=await scope.get(InboxMessageModelConvertor),
+                        )
+                        await adapter.add(events)
+                    else:
+                        inbox = await scope.get(Inbox)
+
+                        for item in events:
+                            await inbox.add(
+                                item, subscription=InboxSubscription.COMMAND
+                            )
 
                     updated = await session.scalar(
                         statement,
