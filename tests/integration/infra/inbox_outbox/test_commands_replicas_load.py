@@ -8,19 +8,34 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from time import monotonic
+from unittest.mock import patch
 from uuid import UUID, uuid4
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from src.infra.adapters.inbox_outbox.exception.outbox import (
+    OutboxBatchIntegrityException,
+)
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
+from src.infra.adapters.message_broker.integration_events.base import (
+    BaseIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
+from src.infra.adapters.observations.directory import DirectoryObservationHandler
+from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.directory import DirectoryObservationModel
+from src.infra.db.models.event_store import (
+    AggregateStreamModel,
+    DomainEventModel,
+    EventSequenceEntryModel,
+)
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.command_rates import report_rates
@@ -131,6 +146,86 @@ def report_paced(
     print(f"phase=paced series={series} sub={sub} ms={json.dumps(data)}", flush=True)
 
 
+@pytest.mark.skipif(
+    os.getenv("GUILD_COMPARE_OUTBOX") != "1",
+    reason="Run with just load-commands-outbox",
+)
+async def test_member_outbox_batch(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    directory = await queue_request.get(DirectoryObservationHandler)
+    outbox = await queue_request.get(Outbox)
+    add_many = outbox.add_many
+    observation = replace(
+        member_observed, stream_position=1, joined_at=member_observed.observed_at
+    )
+
+    async def duplicate(events: tuple[BaseIntegrationEvent, ...]) -> None:
+        assert len(events) == 5
+        await add_many((*events, events[0]))
+
+    with (
+        patch.object(outbox, "add_many", side_effect=duplicate),
+        pytest.raises(OutboxBatchIntegrityException),
+    ):
+        async with session.begin():
+            await directory.handle(observation)
+
+    async with session.begin():
+        for table in (
+            AggregateStreamModel,
+            DomainEventModel,
+            EventSequenceEntryModel,
+            DirectoryObservationModel,
+            OutboxMessageModel,
+        ):
+            assert await session.scalar(select(func.count()).select_from(table)) == 0
+
+    with patch.object(outbox, "add_many", wraps=add_many) as batch:
+        async with session.begin():
+            await directory.handle(observation)
+        async with session.begin():
+            await directory.handle(observation)
+
+        batch.assert_awaited_once()
+        assert batch.await_args is not None
+        events: tuple[BaseIntegrationEvent, ...] = batch.await_args.args[0]
+
+    assert [event.event_type for event in events] == [
+        "discord.profile.snapshot",
+        "guild.member.snapshot",
+        "guild.membership.recorded",
+        "guild.member_role.recorded",
+        "guild.member_role.recorded",
+    ]
+    row = OutboxMessageModel
+    ordered = select(row).order_by(row.event_created_at, row.id)
+    async with session.begin():
+        stored = [
+            OutboxMessageModelConvertor.from_orm(item)
+            for item in await session.scalars(ordered)
+        ]
+        assert len(stored) == 5
+        assert {item.event_id for item in stored} == {
+            event.event_id for event in events
+        }
+        assert all(item.status == MessageStatus.PENDING for item in stored)
+
+    async with session.begin():
+        await session.execute(delete(row))
+        for event in events:
+            await outbox.add(event)
+        single = [
+            OutboxMessageModelConvertor.from_orm(item)
+            for item in await session.scalars(ordered)
+        ]
+        assert len(single) == len(stored)
+        for actual, expected in zip(stored, single, strict=True):
+            assert actual == replace(expected, id=actual.id)
+
+
 async def test_replicas(
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
@@ -157,6 +252,7 @@ async def test_replicas(
         (10, False),
     ]
     sql = rates and os.getenv("GUILD_SQL_PHASES") == "1"
+    compare = sql and os.getenv("GUILD_COMPARE_OUTBOX") == "1"
     comparison = [(10, False), (10, True), (15, True), (15, False)]
     comparison += comparison[::-1]
     profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
@@ -167,6 +263,9 @@ async def test_replicas(
         if sql:
             rate, deferred = comparison[series]
             locked = False
+        batch = compare and deferred
+        if compare:
+            deferred = False
 
         config_path.write_text(
             config.replace(
@@ -223,6 +322,7 @@ async def test_replicas(
                             "-m",
                             "tests.factories.round_worker",
                             str(rounds),
+                            "separate" if compare and not batch else "batch",
                             stdout=log,
                         )
                     )
@@ -435,6 +535,17 @@ async def test_replicas(
                     if kind != "rare":
                         assert entered >= released[identity]
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
+
+            if compare:
+                latency = [
+                    round(1000 * (records[sub, i][1] - t), 3)
+                    for i, t in commits.items()
+                ]
+                pending = sum(records[sub, i][1] > origin + 24 for i in commits)
+                print(
+                    f"phase=outbox series={series} batch={int(batch)} sub={sub} pending={pending} ms={json.dumps(latency)}",
+                    flush=True,
+                )
 
             if rates and sub == "command":
                 report_rates(paths[0], series, rate, locked, origin, commits, records)

@@ -16,7 +16,8 @@ from src.application.command.member.reconciliation import MemberTransitionRecove
 from src.application.command.member.snapshots import SnapshotFactory
 from src.application.command.member.validator import MemberCommandValidator
 from src.application.command.observation import ObservationHandler
-from src.application.ports.event_bus import EventBus
+from src.application.event.member import DiscordProfileSnapshot
+from src.application.ports.event_bus import EventBus, PublishedEvent
 from src.application.ports.readers.directory_position.reader import (
     DirectoryPositionReader,
 )
@@ -185,36 +186,42 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             ):
                 raise ObservationIdentityConflictException()
 
-            profile_changed = historical is None and await self._observe_profile(
-                command, observation
-            )
+            publications: list[PublishedEvent] = []
+            if historical is None:
+                profile = await self._observe_profile(command, observation)
+                if profile is not None:
+                    publications.append(profile)
+
             saved, entries = await self._save(command.observation_id, member)
 
             if historical is not None:
                 context.unchanged = not saved
 
             elif saved and isinstance(saved[-1], GuildMemberLeftDomainEvent):
-                await self._event_bus.publish(saved[-1])
+                publications.append(saved[-1])
 
             elif saved or command.action == "snapshot":
                 for event in saved:
                     if isinstance(event, GuildMemberLeftDomainEvent):
-                        await self._event_bus.publish(event)
+                        publications.append(event)
 
                 snapshot = SnapshotFactory.from_member(
                     member,
                     valid_from=command.observed_at,
                     sync_id=command.sync_id,
                 )
-                await self._event_bus.publish(snapshot)
+                publications.append(snapshot)
 
             else:
-                context.unchanged = not profile_changed
+                context.unchanged = not publications
 
             for entry in entries:
                 if entry.sequence_name == MEMBER_HISTORY:
                     revision = MemberHistoryFactoryV1.from_entry(entry, history)
-                    await self._event_bus.publish(revision)
+                    publications.append(revision)
+
+            if publications:
+                await self._event_bus.publish(tuple(publications))
 
     @staticmethod
     def _member_events(
@@ -256,9 +263,9 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         self,
         command: ObserveGuildMemberCommand,
         observation: MemberObservation,
-    ) -> bool:
+    ) -> DiscordProfileSnapshot | None:
         if command.discord_profile is None:
-            return False
+            return None
 
         key = StreamKey(
             aggregate_type=AggregateType.DISCORD_PROFILE,
@@ -267,7 +274,7 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         loaded = await self._load(key, DiscordProfileAggregate, command.observation_id)
 
         if loaded is None:
-            return False
+            return None
 
         profile, _ = loaded
         event = DiscordProfileEventFactory.from_observation(
@@ -279,6 +286,5 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         profile.observe(event)
 
         await self._save(command.observation_id, profile)
-        await self._event_bus.publish(SnapshotFactory.from_profile(profile))
 
-        return True
+        return SnapshotFactory.from_profile(profile)

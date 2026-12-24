@@ -4,6 +4,7 @@ import logging
 import os
 import signal
 import sys
+from contextlib import nullcontext
 from contextvars import ContextVar
 from time import monotonic
 from unittest.mock import patch
@@ -14,6 +15,7 @@ from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
+from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
 from src.infra.adapters.inbox_outbox.message import (
     DeferralOutcome,
     InboxSubscription,
@@ -163,7 +165,16 @@ async def run(rounds: int) -> None:
 
         return status
 
+    async def separate(
+        adapter: SQLAlchemyOutboxAdapter, events: tuple[BaseIntegrationEvent, ...]
+    ) -> None:
+        for event in events:
+            await adapter.add(event)
+
     with (
+        patch.object(SQLAlchemyOutboxAdapter, "add_many", separate)
+        if "separate" in sys.argv
+        else nullcontext(),
         command_sql(sql),
         patch.object(SQLAlchemyInboxAdapter, "_claim_by_id", probe),
         patch.object(InboxProcessor, "_process_event", record),

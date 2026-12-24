@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-commands-outbox: _stand-host
+    GUILD_COMPARE_OUTBOX=1 just load-commands-sql
+
 load-commands-sql: _stand-host
     GUILD_SQL_PHASES=1 just load-commands-rates
 
