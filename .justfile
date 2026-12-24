@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-evidence-scaling: _stand-host
+    GUILD_EVIDENCE_SCALING=1 just load-evidence-conflicts
+
 load-evidence-conflicts: _stand-host
     GUILD_TRACE_CONFLICTS=1 GUILD_CONCURRENT_SAVE=1 just load-commands-rates
 

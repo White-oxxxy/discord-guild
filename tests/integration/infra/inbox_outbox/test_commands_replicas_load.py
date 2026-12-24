@@ -41,6 +41,7 @@ from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.command_rates import report_rates
 from tests.factories.command_sql import report_sql
 from tests.fixtures.commands_connection import configure_commands
+from tests.fixtures.node_memory import node_pids, process_group
 from tests.fixtures.sql_cluster import SqlCluster
 
 pytestmark = [
@@ -226,7 +227,21 @@ async def test_member_outbox_batch(
             assert actual == replace(expected, id=actual.id)
 
 
+def database_usage(groups: list[Path]) -> list[float]:
+    cpu = memory_bytes = 0
+
+    for group in groups:
+        counters = dict(
+            line.split() for line in (group / "cpu.stat").read_text().splitlines()
+        )
+        cpu += int(counters["usage_usec"])
+        memory_bytes += int((group / "memory.current").read_text())
+
+    return [monotonic(), cpu / 1_000_000, memory_bytes / 2**20]
+
+
 async def test_replicas(
+    sql_cluster: SqlCluster,
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -264,11 +279,23 @@ async def test_replicas(
     if concurrent:
         profiles = [(3, 2)] * len(comparison)
 
+    scaling = diagnose and os.getenv("GUILD_EVIDENCE_SCALING") == "1"
+    nodes: list[Path] = []
+    schedule = [(1, False), (1, True), (2, True), (2, False), (3, False), (3, True)]
+    schedule += schedule[::-1]
+
+    if scaling:
+        profiles = [(count, 2) for count, _ in schedule]
+        nodes = [
+            process_group(pid, Path("/proc"), Path("/sys/fs/cgroup"))
+            for pid in node_pids(sql_cluster.project).values()
+        ]
+
     unexpected: list[str] = []
     for series, (replicas, rounds) in enumerate(profiles):
-        rate, locked = matrix[series] if rates else (10, True)
+        rate, locked = matrix[series] if rates and not scaling else (10, True)
         deferred = False
-        if sql or concurrent:
+        if (sql or concurrent) and not scaling:
             rate, deferred = comparison[series]
             locked = False
         batch = compare and deferred
@@ -277,6 +304,11 @@ async def test_replicas(
         save_batch = compare_save and deferred and not diagnose
         if compare or compare_open or compare_save:
             deferred = False
+
+        if scaling:
+            rate, locked = 15, False
+            shared_profiles = True
+            deferred = schedule[series][1]
 
         config_path.write_text(
             config.replace(
@@ -357,12 +389,16 @@ async def test_replicas(
             points.append(memory(workers))
 
             if deferred:
-                workers[0].send_signal(signal.SIGUSR1)
+                for worker in workers:
+                    worker.send_signal(signal.SIGUSR1)
                 async with asyncio.timeout(10):
-                    while "paused" not in paths[0].read_text().splitlines():
-                        assert workers[0].returncode is None
+                    while not all(
+                        "paused" in path.read_text().splitlines() for path in paths
+                    ):
+                        assert all(worker.returncode is None for worker in workers)
                         await asyncio.sleep(0.05)
 
+            initial = database_usage(nodes)
             origin = monotonic()
             cycles = 12 if rates else 24 if paced else 16
             for cycle in range(cycles):
@@ -475,10 +511,19 @@ async def test_replicas(
                 points.append(memory(workers))
 
             load_end = monotonic()
-            if deferred:
+            if deferred or scaling:
                 await drained(migration_engine, workers, commands_only=True)
-                workers[0].send_signal(signal.SIGUSR2)
+            commands_done = database_usage(nodes)
+            if deferred:
+                for worker in workers:
+                    worker.send_signal(signal.SIGUSR2)
             await drained(migration_engine, workers)
+            if scaling:
+                usage = [initial, commands_done, database_usage(nodes)]
+                print(
+                    f"phase=scale series={series} replicas={replicas} deferred={int(deferred)} usage={json.dumps(usage)}",
+                    flush=True,
+                )
             await asyncio.sleep(3)
             points.append(memory(workers))
 
@@ -536,10 +581,10 @@ async def test_replicas(
             report_sql(
                 paths[0].read_text().splitlines(), series, rate, deferred, origin
             )
-            if deferred:
-                assert min(records["evidence", i][0] for i in commits) >= max(
-                    records["command", i][1] for i in commits
-                )
+        if deferred:
+            assert min(records["evidence", i][0] for i in commits) >= max(
+                records["command", i][1] for i in commits
+            )
         assert len(records) == len(published) * 2
         for sub in ("command", "evidence"):
             timings: dict[str, list[float]] = {"loaded": [], "idle": [], "rare": []}

@@ -85,7 +85,7 @@ async def run(rounds: int) -> None:
     trace_result = ContextVar[CommandTrace]("trace_result")
     evidence = asyncio.Event()
     evidence.set()
-    if sql:
+    if sql or diagnose:
         loop = asyncio.get_running_loop()
         loop.add_signal_handler(signal.SIGUSR1, evidence.clear)
         loop.add_signal_handler(signal.SIGUSR2, evidence.set)
@@ -184,7 +184,7 @@ async def run(rounds: int) -> None:
         start = monotonic()
         processor = handler._processor
         sub = processor.subscription.value
-        if sql and sub == "evidence" and not evidence.is_set():
+        if sub == "evidence" and not evidence.is_set():
             print("paused", flush=True)
             async with asyncio.timeout(240):
                 await evidence.wait()
