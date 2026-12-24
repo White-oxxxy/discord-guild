@@ -171,3 +171,6 @@ load-crdb-healthcheck: _stand-host
 
 load-crdb-gc: _stand-host
     GUILD_GC_CONTROL=1 just load-mixed
+
+load-checkpoint: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_checkpoint.py tests/integration/infra/inbox_outbox/test_checkpoint_load.py

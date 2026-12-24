@@ -34,6 +34,7 @@ on:
           - load-lease-cluster
           - load-selector
           - load-partitions
+          - load-checkpoint
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
