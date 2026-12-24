@@ -160,6 +160,9 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-commands-rates: _stand-host
+    GUILD_RATES=1 just load-commands-paced
+
 load-commands-paced: _stand-host
     GUILD_PACED=1 just load-commands-replicas
 

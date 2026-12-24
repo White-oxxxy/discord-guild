@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import signal
 import sys
 from contextvars import ContextVar
@@ -34,6 +35,11 @@ async def run(rounds: int) -> None:
     process = InboxProcessor._process_event
     attempt = InboxProcessor._process_next
     poll = ResilientInboxProcessor.process_next
+    rates = os.getenv("GUILD_RATES") == "1"
+    last_empty = ContextVar[float]("last_empty", default=0.0)
+    final_start = ContextVar[float]("final_start")
+    handled = ContextVar[tuple[float, float]]("handled")
+    finished = ContextVar[float]("finished")
     peak = 0
     claim = SQLAlchemyInboxAdapter._claim_by_id
 
@@ -51,10 +57,27 @@ async def run(rounds: int) -> None:
         processor: InboxProcessor, item: BaseIntegrationEvent
     ) -> MessageStatus:
         selected.set((item.event_id, monotonic()))
-        return await process(processor, item)
+        if not rates:
+            return await process(processor, item)
+
+        original = processor._handle
+
+        async def timed(event: BaseIntegrationEvent) -> None:
+            start = monotonic()
+            await original(event)
+            handled.set((start, monotonic()))
+
+        processor._handle = timed
+        try:
+            result = await process(processor, item)
+            finished.set(monotonic())
+            return result
+        finally:
+            processor._handle = original
 
     async def count(processor: InboxProcessor) -> MessageStatus | None:
         attempts.set(attempts.get() + 1)
+        final_start.set(monotonic())
         return await attempt(processor)
 
     async def measure(
@@ -65,6 +88,10 @@ async def run(rounds: int) -> None:
         start = monotonic()
         processor = handler._processor
         sub = processor.subscription.value
+        if rates and last_empty.get():
+            print("pause", sub, last_empty.get(), start, flush=True)
+            last_empty.set(0.0)
+
         try:
             status = await poll(handler, delay_ms=delay_ms)
         except Exception as error:
@@ -75,8 +102,23 @@ async def run(rounds: int) -> None:
         peak = max(peak, len(processor.selector.buffer._heads))
         if status == MessageStatus.PROCESSED:
             identity, entered = selected.get()
+            if rates:
+                print(
+                    "stage",
+                    sub,
+                    identity,
+                    start,
+                    final_start.get(),
+                    entered,
+                    *handled.get(),
+                    finished.get(),
+                    end,
+                    attempts.get(),
+                    flush=True,
+                )
             print("done", sub, identity, entered, end, attempts.get(), flush=True)
         elif status is None:
+            last_empty.set(end)
             print("empty", sub, start, end, attempts.get(), flush=True)
         else:
             print("other", sub, status, flush=True)

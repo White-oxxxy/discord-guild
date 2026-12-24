@@ -22,6 +22,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.db.models.directory import DirectoryObservationModel
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
+from tests.factories.command_rates import report_rates
 from tests.fixtures.commands_connection import configure_commands
 from tests.fixtures.sql_cluster import SqlCluster
 
@@ -134,7 +135,21 @@ async def test_replicas(
     paced = os.getenv("GUILD_PACED") == "1"
     order = [(1, 1), (3, 2), (1, 2), (3, 1)]
 
-    for series, (replicas, rounds) in enumerate(order + order[::-1]):
+    rates = paced and os.getenv("GUILD_RATES") == "1"
+    matrix = [
+        (5, False),
+        (5, True),
+        (15, True),
+        (15, False),
+        (20, False),
+        (20, True),
+        (10, True),
+        (10, False),
+    ]
+    profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
+
+    for series, (replicas, rounds) in enumerate(profiles):
+        rate, locked = matrix[series] if rates else (10, True)
         config_path.write_text(
             config.replace(
                 "max_candidate_rounds = 2", f"max_candidate_rounds = {rounds}"
@@ -207,7 +222,8 @@ async def test_replicas(
             points.append(memory(workers))
 
             origin = monotonic()
-            for cycle in range(24 if paced else 16):
+            cycles = 12 if rates else 24 if paced else 16
+            for cycle in range(cycles):
                 loaded = paced or cycle >= 4
                 deadline = origin + cycle * 2
                 if paced:
@@ -238,24 +254,31 @@ async def test_replicas(
                     commits[head] = monotonic()
 
                 async with migration_engine.connect() as blocker:
-                    held = await blocker.scalars(
-                        select(row.id)
-                        .where(row.id.in_(ids), row.status == MessageStatus.PENDING)
-                        .with_for_update()
-                    )
-                    assert set(held) == set(ids)
-                    start = monotonic()
-                    for target in ids:
-                        targets[target] = head, start + 0.5
+                    if not locked:
+                        start = commits[head]
+                        released[head] = start
+                    else:
+                        held = await blocker.scalars(
+                            select(row.id)
+                            .where(row.id.in_(ids), row.status == MessageStatus.PENDING)
+                            .with_for_update()
+                        )
+                        assert set(held) == set(ids)
+                        start = monotonic()
+                        for target in ids:
+                            targets[target] = head, start + 0.5
                     if paced:
-                        for tick in range(1, 20):
-                            await asyncio.sleep(
-                                max(0, deadline + tick / 10 - monotonic())
-                            )
-                            if tick == 13:
+                        for tick in range(1, 2 * rate):
+                            if locked and tick == (13 * rate + 9) // 10:
+                                await asyncio.sleep(
+                                    max(0, deadline + 1.3 - monotonic())
+                                )
                                 released[head] = monotonic()
                                 await blocker.rollback()
 
+                            await asyncio.sleep(
+                                max(0, deadline + tick / rate - monotonic())
+                            )
                             async with session.begin():
                                 if tick == 1:
                                     identity = await send(100 + cycle, "follower")
@@ -375,7 +398,9 @@ async def test_replicas(
                         assert entered >= released[identity]
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
 
-            if paced:
+            if rates and sub == "command":
+                report_rates(paths[0], series, rate, locked, origin, commits, records)
+            elif paced and not rates:
                 report_paced(
                     series,
                     sub,
