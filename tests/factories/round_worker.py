@@ -16,6 +16,7 @@ from uuid import UUID
 from sqlalchemy import event as sql_event
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
@@ -52,6 +53,12 @@ from tests.factories.command_sql import (
     statement_key,
 )
 from tests.factories.inbox_search import combined_search
+from tests.fixtures.search_latency import (
+    SearchTiming,
+    page_started,
+    timing,
+    trace_latency,
+)
 
 
 async def run(rounds: int) -> None:
@@ -70,6 +77,7 @@ async def run(rounds: int) -> None:
     delivery = ContextVar[UUID | None]("delivery", default=None)
 
     compare_search = os.getenv("GUILD_COMPARE_SEARCH") == "1"
+    latency = os.getenv("GUILD_SEARCH_LATENCY") == "1"
     counts = ContextVar[Counter[str] | None]("counts", default=None)
 
     def cursor(
@@ -85,6 +93,8 @@ async def run(rounds: int) -> None:
             sample["calls"] += 1
             if "DISTINCT ON" in statement and "inbox_deliveries" in statement:
                 sample["pages"] += 1
+                if latency:
+                    page_started()
 
     def begin(connection: Connection) -> None:
         sample = counts.get()
@@ -171,6 +181,8 @@ async def run(rounds: int) -> None:
             processor._handle = original
 
     async def count(processor: InboxProcessor) -> MessageStatus | None:
+        if latency and (sample := timing.get()) is not None:
+            sample.missed_at = None
         if diagnose:
             delivery.set(None)
             phase.set("claim")
@@ -234,6 +246,8 @@ async def run(rounds: int) -> None:
             print("pause", sub, last_empty.get(), start, flush=True)
             last_empty.set(0.0)
 
+        if latency and sub == "command":
+            timing.set(SearchTiming())
         if compare_search:
             counts.set(Counter())
 
@@ -252,6 +266,21 @@ async def run(rounds: int) -> None:
             raise
         finally:
             end = monotonic()
+            if latency and (sample_time := timing.get()) is not None:
+                timing.set(None)
+                print(
+                    "timing",
+                    end,
+                    json.dumps(
+                        [
+                            sample_time.slots,
+                            sample_time.checkouts,
+                            sample_time.commits,
+                            sample_time.gaps,
+                        ]
+                    ),
+                    flush=True,
+                )
             if compare_search:
                 sample = counts.get()
                 assert sample is not None
@@ -363,10 +392,15 @@ async def run(rounds: int) -> None:
         async with create_container(process="commands") as app:
             settings = await app.get(InboxSettings)
             assert settings.max_candidate_rounds == rounds
-            assert settings.idle_interval_ms == 500
+            assert settings.idle_interval_ms == (
+                100 if "short-idle" in sys.argv else 500
+            )
             selectors = await app.get(InboxSelectors)
             print("ready", flush=True)
-            await InboxRunner(app=app, settings=settings).run(stop)
+            with (
+                trace_latency(await app.get(AsyncEngine)) if latency else nullcontext()
+            ):
+                await InboxRunner(app=app, settings=settings).run(stop)
 
         for selector in (selectors.command, selectors.evidence):
             assert not selector.buffer._heads and selector.cursor is None

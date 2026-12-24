@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-search-latency: _stand-host
+    GUILD_SEARCH_LATENCY=1 GUILD_COMPARE_SEARCH=1 just load-evidence-conflicts
+
 load-search-transactions: _stand-host
     just feature tests/integration/infra/inbox_outbox/test_split_search.py tests/integration/infra/inbox_outbox/test_delivery_retry.py tests/integration/infra/inbox_outbox/test_transaction_retry.py tests/integration/infra/inbox_outbox/test_evidence_subscription.py
     GUILD_COMPARE_SEARCH=1 just load-evidence-conflicts

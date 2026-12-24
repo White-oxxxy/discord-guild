@@ -40,6 +40,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.command_rates import report_rates
 from tests.factories.command_sql import report_sql
+from tests.factories.search_latency import report_latency
 from tests.fixtures.commands_connection import configure_commands
 from tests.fixtures.node_memory import node_pids, process_group
 from tests.fixtures.sql_cluster import SqlCluster
@@ -280,6 +281,9 @@ async def test_replicas(
         profiles = [(3, 2)] * len(comparison)
 
     compare_search = diagnose and os.getenv("GUILD_COMPARE_SEARCH") == "1"
+    latency = compare_search and os.getenv("GUILD_SEARCH_LATENCY") == "1"
+    if latency:
+        comparison = [(10, split) for _, split in comparison]
     scaling = diagnose and os.getenv("GUILD_EVIDENCE_SCALING") == "1"
     nodes: list[Path] = []
     schedule = [(1, False), (1, True), (2, True), (2, False), (3, False), (3, True)]
@@ -316,10 +320,11 @@ async def test_replicas(
             shared_profiles = True
             deferred = schedule[series][1]
 
+        idle = 100 if latency and series in (2, 3, 4, 5) else 500
         config_path.write_text(
             config.replace(
-                "max_candidate_rounds = 2", f"max_candidate_rounds = {rounds}"
-            )
+                "idle_interval_ms = 500", f"idle_interval_ms = {idle}"
+            ).replace("max_candidate_rounds = 2", f"max_candidate_rounds = {rounds}")
         )
         workers: list[asyncio.subprocess.Process] = []
         paths = []
@@ -381,6 +386,7 @@ async def test_replicas(
                             "combined-search"
                             if compare_search and not split
                             else "split-search",
+                            "short-idle" if idle == 100 else "normal-idle",
                             stdout=log,
                         )
                     )
@@ -595,6 +601,8 @@ async def test_replicas(
                 records["command", i][1] for i in commits
             )
         assert len(records) == len(published) * 2
+        if latency:
+            report_latency(paths, series, split, idle, origin, commits, records)
         for sub in ("command", "evidence"):
             timings: dict[str, list[float]] = {"loaded": [], "idle": [], "rare": []}
             observed = []
