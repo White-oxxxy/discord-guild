@@ -29,6 +29,9 @@ class CockroachConfigValidator:
         if type(settings.max_overflow) is not int or settings.max_overflow < 0:
             raise ConfigError("Invalid cockroach.max_overflow")
 
+        if settings.read_isolation_level not in ("SERIALIZABLE", "READ COMMITTED"):
+            raise ConfigError("Invalid cockroach.read_isolation_level")
+
         retry = settings.retry
 
         if retry.max_attempts < 1:

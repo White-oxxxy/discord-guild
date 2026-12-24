@@ -3,12 +3,12 @@ from collections.abc import AsyncIterator
 from contextlib import suppress
 
 from dishka import Provider, Scope, decorate, provide
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infra.adapters.event_store.notifications import ReviewNotifications
 from src.infra.adapters.taskiq.factory import TaskiqKafkaBrokerFactory
 from src.infra.adapters.taskiq.sender import ReviewSignalSender
 from src.infra.adapters.taskiq.settings import SignalSenderSettings, TaskiqKafkaSettings
+from src.infra.db.session import WriteSession
 
 
 class SignalSenderProvider(Provider):
@@ -38,8 +38,8 @@ class SignalSenderProvider(Provider):
 
     @decorate
     def writer_session(
-        self, session: AsyncSession, notifications: ReviewNotifications
-    ) -> AsyncSession:
+        self, session: WriteSession, notifications: ReviewNotifications
+    ) -> WriteSession:
         notifications.attach(session)
 
         return session

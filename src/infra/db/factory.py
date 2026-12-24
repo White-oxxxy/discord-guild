@@ -5,12 +5,12 @@ from sqlalchemy import URL, event
 from sqlalchemy.engine import Dialect
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
-    AsyncSession,
     async_sessionmaker,
     create_async_engine,
 )
 
 from src.infra.db.exception import DatabaseConnectionTimeoutException
+from src.infra.db.session import ReadSession, WriteSession
 from src.infra.db.settings import CockroachSettings
 
 
@@ -71,11 +71,26 @@ class CockroachEngineFactory:
 class CockroachSessionFactory:
     _settings: CockroachSettings
 
-    def create_sessionmaker(
+    def create_write_sessionmaker(
         self,
         engine: AsyncEngine,
-    ) -> async_sessionmaker[AsyncSession]:
+    ) -> async_sessionmaker[WriteSession]:
         return async_sessionmaker(
             engine,
+            class_=WriteSession,
+            expire_on_commit=self._settings.expire_on_commit,
+        )
+
+    def create_read_sessionmaker(
+        self,
+        engine: AsyncEngine,
+    ) -> async_sessionmaker[ReadSession]:
+        return async_sessionmaker(
+            engine.execution_options(
+                isolation_level=self._settings.read_isolation_level,
+                postgresql_readonly=True,
+            ),
+            class_=ReadSession,
+            autoflush=False,
             expire_on_commit=self._settings.expire_on_commit,
         )

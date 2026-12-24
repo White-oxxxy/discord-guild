@@ -9,6 +9,7 @@ from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.event_store.notifications import ReviewNotifications
 from src.infra.adapters.taskiq.broker import TaskiqKafkaBroker
 from src.infra.adapters.taskiq.settings import SignalSenderSettings
+from src.infra.db.session import ReadSession, WriteSession
 
 
 @pytest.mark.parametrize("path", ["config/config.toml", "config/docker.toml"])
@@ -37,16 +38,19 @@ async def test_only_commands_share_sender_across_requests(
         patch.object(TaskiqKafkaBroker, "startup") as startup,
         patch.object(TaskiqKafkaBroker, "shutdown") as shutdown,
     ):
-        async with create_container(process="worker") as worker:
-            async with worker() as request:
-                session = await request.get(AsyncSession)
-                assert ReviewNotifications not in session.info
+        async with create_container(process="worker") as worker, worker() as request:
+            session = await request.get(AsyncSession)
+            assert ReviewNotifications not in session.info
 
         shutdown.assert_not_awaited()
 
         async with create_container(process="commands") as app:
             async with app() as request:
-                first = await request.get(AsyncSession)
+                reader = await request.get(ReadSession)
+                assert ReviewNotifications not in reader.info
+
+                first = await request.get(WriteSession)
+                assert first is await request.get(AsyncSession)
                 notifications = await request.get(ReviewNotifications)
                 assert ReviewNotifications in first.info
 

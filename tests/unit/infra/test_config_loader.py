@@ -98,6 +98,7 @@ def test_logging_validator_runs_on_load(
         ("pool_timeout_seconds", "0"),
         ("connect_timeout_seconds", "-1"),
         ("command_timeout_seconds", "0"),
+        ("read_isolation_level", '"READ UNCOMMITTED"'),
         ("retry.max_attempts", "0"),
         ("retry.initial_delay_ms", "0"),
         ("retry.max_delay_ms", "24"),
@@ -136,3 +137,20 @@ def test_missing_section(config_path: Path) -> None:
 def test_missing_file(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="Cannot read TOML"):
         load_config(Config, path=tmp_path / "missing.toml")
+
+
+@pytest.mark.parametrize(
+    ("option", "expected"),
+    [
+        ("", "SERIALIZABLE"),
+        ('read_isolation_level = "READ COMMITTED"', "READ COMMITTED"),
+    ],
+)
+def test_read_isolation_level(config_path: Path, option: str, expected: str) -> None:
+    config_path.write_text(
+        f'[cockroach]\nhost = "db"\nuser = "app"\ndatabase = "guild"\n{option}\n'
+    )
+
+    settings = load_config(CockroachSettings, "cockroach", config_path)
+
+    assert settings.read_isolation_level == expected

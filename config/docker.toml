@@ -15,6 +15,7 @@ command_timeout_seconds = 10
 pool_pre_ping = true
 hide_parameters = true
 expire_on_commit = false
+read_isolation_level = "SERIALIZABLE"
 
 [cockroach.retry]
 max_attempts = 4
