@@ -164,6 +164,20 @@ async def run(rounds: int) -> None:
                 operation = "none"
                 if isinstance(error, DBAPIError) and error.statement:
                     operation = statement_key(error.statement)
+                    sql_text = error.statement.lstrip().upper()
+                    if (
+                        operation == "EXISTS.inbox_deliveries"
+                        and "DISTINCT ON" in sql_text
+                    ):
+                        operation = "candidate_page"
+                    elif operation == "control":
+                        operation = (
+                            sql_text.split(None, 1)[0]
+                            if sql_text.startswith(
+                                ("SAVEPOINT ", "RELEASE ", "ROLLBACK ", "WITH ")
+                            )
+                            else "control"
+                        )
                 print(
                     "conflict",
                     processor.subscription.value,
