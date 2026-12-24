@@ -58,6 +58,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import roles
 from tests.factories.observations import member_update, role_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 ROLE = StreamKey(
     aggregate_type=AggregateType.GUILD_ROLE,
@@ -290,7 +291,7 @@ async def test_rollback_role_and_retry(
 
     retry = await queue_request.get(InboxProcessor)
 
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
 
     async with manager.transaction():
         stream_id = await store.find_stream(ROLE)
@@ -511,7 +512,7 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         assert status == MessageStatus.PENDING
 
     retry = await queue_request.get(InboxProcessor)
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
 
     async with manager.transaction():
         assert await reader.active_members(role_key) == []
