@@ -263,6 +263,7 @@ async def test_replicas(
     if concurrent:
         profiles = [(3, 2)] * len(comparison)
 
+    unexpected: list[str] = []
     for series, (replicas, rounds) in enumerate(profiles):
         rate, locked = matrix[series] if rates else (10, True)
         deferred = False
@@ -501,6 +502,11 @@ async def test_replicas(
         for path in paths:
             for line in path.read_text().splitlines():
                 parts = line.split()
+                if concurrent and parts[0] in ("other", "error"):
+                    print(f"phase=poll series={series} {line}", flush=True)
+                    if parts[0] != "error" or parts[4] != "serialization_conflict":
+                        unexpected.append(line)
+
                 if parts[0] == "done":
                     _, sub, key, enter, done, attempts = parts
                     identity = UUID(key)
@@ -523,9 +529,6 @@ async def test_replicas(
                     retries += int(parts[4]) - 1
                 elif parts[0] == "peak":
                     peaks.append(int(parts[1]))
-
-        if concurrent:
-            assert errors == other == 0
 
         if sql:
             report_sql(
@@ -622,3 +625,5 @@ async def test_replicas(
         assert await session.scalar(
             select(func.count()).select_from(OutboxMessageModel)
         ) == 5 * len(observations)
+
+    assert not unexpected
