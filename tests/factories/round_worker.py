@@ -4,11 +4,16 @@ import logging
 import os
 import signal
 import sys
-from contextlib import nullcontext
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from time import monotonic
 from unittest.mock import patch
 from uuid import UUID
+
+from sqlalchemy import event as sql_event
+from sqlalchemy.engine import Connection, Engine
+from sqlalchemy.exc import DBAPIError
 
 from src.application.command.member.observe_guild_member.handler import (
     ObserveGuildMemberCommandHandler,
@@ -37,7 +42,13 @@ from src.infra.adapters.message_broker.integration_events.base import (
 )
 from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from src.infra.db.availability import DatabaseFailureClassifier
-from tests.factories.command_sql import STORE_SQL, CommandTrace, command_sql, current
+from tests.factories.command_sql import (
+    STORE_SQL,
+    CommandTrace,
+    command_sql,
+    current,
+    statement_key,
+)
 
 
 async def run(rounds: int) -> None:
@@ -51,6 +62,26 @@ async def run(rounds: int) -> None:
     poll = ResilientInboxProcessor.process_next
     rates = os.getenv("GUILD_RATES") == "1"
     sql = os.getenv("GUILD_SQL_PHASES") == "1"
+    diagnose = os.getenv("GUILD_TRACE_CONFLICTS") == "1"
+    phase = ContextVar("phase", default="claim")
+    delivery = ContextVar[UUID | None]("delivery", default=None)
+
+    def begin(connection: Connection) -> None:
+        phase.set("claim")
+
+    def commit(connection: Connection) -> None:
+        phase.set("commit")
+
+    @contextmanager
+    def transaction_phases() -> Iterator[None]:
+        sql_event.listen(Engine, "begin", begin)
+        sql_event.listen(Engine, "commit", commit)
+        try:
+            yield
+        finally:
+            sql_event.remove(Engine, "commit", commit)
+            sql_event.remove(Engine, "begin", begin)
+
     trace_result = ContextVar[CommandTrace]("trace_result")
     evidence = asyncio.Event()
     evidence.set()
@@ -79,6 +110,9 @@ async def run(rounds: int) -> None:
         processor: InboxProcessor, item: BaseIntegrationEvent
     ) -> MessageStatus:
         selected.set((item.event_id, monotonic()))
+        if diagnose:
+            delivery.set(item.event_id)
+            phase.set("handle")
         if not rates:
             return await process(processor, item)
 
@@ -98,6 +132,8 @@ async def run(rounds: int) -> None:
             else:
                 await original(event)
             handled.set((start, monotonic()))
+            if diagnose:
+                phase.set("finish")
 
         processor._handle = timed
         try:
@@ -108,13 +144,36 @@ async def run(rounds: int) -> None:
             processor._handle = original
 
     async def count(processor: InboxProcessor) -> MessageStatus | None:
+        if diagnose:
+            delivery.set(None)
+            phase.set("claim")
         attempts.set(attempts.get() + 1)
         final_start.set(monotonic())
         try:
             return await attempt(processor)
         except Exception as error:
             if rates and is_serialization_conflict(error):
-                print("conflict", processor.subscription.value, monotonic(), flush=True)
+                if not diagnose:
+                    print(
+                        "conflict",
+                        processor.subscription.value,
+                        monotonic(),
+                        flush=True,
+                    )
+                    raise
+                operation = "none"
+                if isinstance(error, DBAPIError) and error.statement:
+                    operation = statement_key(error.statement)
+                print(
+                    "conflict",
+                    processor.subscription.value,
+                    monotonic(),
+                    phase.get(),
+                    operation,
+                    attempts.get(),
+                    delivery.get(),
+                    flush=True,
+                )
             raise
 
     async def measure(
@@ -233,6 +292,7 @@ async def run(rounds: int) -> None:
         patch.object(SQLAlchemyOutboxAdapter, "add_many", separate)
         if "separate" in sys.argv
         else nullcontext(),
+        transaction_phases() if diagnose else nullcontext(),
         command_sql(sql),
         patch.object(SQLAlchemyInboxAdapter, "_claim_by_id", probe),
         patch.object(InboxProcessor, "_process_event", record),

@@ -255,6 +255,7 @@ async def test_replicas(
     compare = sql and os.getenv("GUILD_COMPARE_OUTBOX") == "1"
     compare_open = sql and os.getenv("GUILD_COMPARE_OPEN") == "1"
     concurrent = rates and os.getenv("GUILD_CONCURRENT_SAVE") == "1"
+    diagnose = concurrent and os.getenv("GUILD_TRACE_CONFLICTS") == "1"
     compare_save = concurrent or (sql and os.getenv("GUILD_COMPARE_SAVE") == "1")
     comparison = [(10, False), (10, True), (15, True), (15, False)]
     comparison += comparison[::-1]
@@ -272,7 +273,8 @@ async def test_replicas(
             locked = False
         batch = compare and deferred
         fast_open = compare_open and deferred
-        save_batch = compare_save and deferred
+        shared_profiles = concurrent and (not diagnose or deferred)
+        save_batch = compare_save and deferred and not diagnose
         if compare or compare_open or compare_save:
             deferred = False
 
@@ -428,7 +430,7 @@ async def test_replicas(
                                     identity = await send(
                                         tick % 12 if sql or concurrent else tick,
                                         "hot",
-                                        shared=concurrent and tick % 2 == 1,
+                                        shared=shared_profiles and tick % 2 == 1,
                                     )
 
                             commits[identity] = monotonic()
@@ -567,6 +569,8 @@ async def test_replicas(
                 variant = f"outbox series={series} batch={int(batch)}"
                 if compare_open:
                     variant = f"open series={series} fast={int(fast_open)}"
+                elif diagnose:
+                    variant = f"conflicts series={series} shared={int(shared_profiles)}"
                 elif compare_save:
                     variant = f"save series={series} batch={int(save_batch)}"
 

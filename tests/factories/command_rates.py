@@ -18,11 +18,19 @@ def report_rates(
     pauses = []
     empty = []
     conflicts = {"command": 0, "evidence": 0}
+    failures = []
     lines = (line for path in paths for line in path.read_text().splitlines())
     for line in lines:
         parts = line.split()
         if parts and parts[0] == "conflict" and float(parts[2]) >= origin:
             conflicts[parts[1]] += 1
+            if len(parts) == 7:
+                _, sub, timestamp, phase, operation, attempt, key = parts
+                recovery = None
+                if key != "None":
+                    done = records[sub, UUID(key)][1]
+                    recovery = round(1000 * (done - float(timestamp)), 3)
+                failures.append([sub, phase, operation, int(attempt), recovery])
         if len(parts) < 2 or parts[1] != "command":
             continue
 
@@ -68,6 +76,7 @@ def report_rates(
         "series": series,
         "rate": rate,
         "conflicts": conflicts,
+        "failures": failures,
         "elapsed": max(records["command", key][1] for key in commits) - origin,
         "locked": locked,
         "lag": [
