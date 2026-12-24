@@ -24,6 +24,7 @@ class InboxSettings:
     idle_interval_ms: int
     error_interval_ms: int
     shutdown_timeout_seconds: int
+    connection_setup_timeout_seconds: int = 2
     query_timeout_delay_ms: int = 10000
     candidate_batch_size: int = 16
     candidate_ttl_ms: int = 1000

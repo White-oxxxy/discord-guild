@@ -17,6 +17,15 @@ class InboxMessageModelConvertor:
     @impl_converter(recipe=[link(P.created_at, P.event_created_at)])
     def to_orm(message: InboxMessage) -> InboxMessageModel: ...
 
+    @classmethod
+    def to_values(cls, message: InboxMessage) -> dict[str, object]:
+        model = cls.to_orm(message)
+
+        return {
+            column.name: getattr(model, column.name)
+            for column in InboxMessageModel.__table__.columns
+        }
+
     @staticmethod
     @impl_converter(recipe=[link(P.event_created_at, P.created_at)])
     def from_orm(

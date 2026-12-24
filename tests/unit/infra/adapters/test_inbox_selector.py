@@ -18,6 +18,7 @@ from tests.ioc.database import SessionContextProvider, inbox_settings
 @pytest.mark.parametrize(
     ("name", "maximum"),
     [
+        ("connection_setup_timeout_seconds", 60),
         ("query_timeout_delay_ms", 60000),
         ("candidate_batch_size", 64),
         ("candidate_ttl_ms", 60000),

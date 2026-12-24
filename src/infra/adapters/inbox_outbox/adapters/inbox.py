@@ -118,11 +118,8 @@ class SQLAlchemyInboxAdapter(Inbox):
                 ) from err
 
     async def _store_message(self, message: InboxMessage) -> None:
-        model = self._model_message_convertor.to_orm(message)
         row = InboxMessageModel
-        values = {
-            column.name: getattr(model, column.name) for column in row.__table__.columns
-        }
+        values = self._model_message_convertor.to_values(message)
         statement = (
             insert(row)
             .values(values)
