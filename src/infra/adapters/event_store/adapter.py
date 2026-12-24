@@ -6,7 +6,17 @@ from itertools import batched, groupby
 from typing import override
 from uuid import UUID
 
-from sqlalchemy import Nullable, select, tuple_, update
+from sqlalchemy import (
+    BigInteger,
+    Nullable,
+    String,
+    Uuid,
+    column,
+    select,
+    tuple_,
+    update,
+    values,
+)
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -56,6 +66,9 @@ from src.infra.projections.member_reconciliation import MemberReconciliationProj
 from src.infra.projections.member_role import ActiveMemberRoleProjection
 
 logger = logging.getLogger(__name__)
+
+type ExpectedStream = tuple[UUID, str, str, int]
+type VersionGroups = dict[int, list[ExpectedStream]]
 
 
 @dataclass
@@ -276,7 +289,7 @@ class SQLAlchemyEventStoreAdapter(EventStore):
         observation_id: UUID | None = None,
     ) -> list[SequenceEntry]:
         saved: list[tuple[DomainEvent, DomainEventModel]] = []
-        versions: dict[int, list[tuple[UUID, str, str, int]]] = defaultdict(list)
+        versions: VersionGroups = defaultdict(list)
         seen: set[UUID] = set()
 
         for stream in streams:
@@ -328,9 +341,7 @@ class SQLAlchemyEventStoreAdapter(EventStore):
                 if expected_versions:
                     await self._guard_versions(expected_versions)
 
-                for increment, expected in versions.items():
-                    for batch in batched(expected, 500):
-                        await self._advance_versions(batch, increment)
+                await self._advance_batch(versions)
 
                 self._session.add_all(model for _, model in saved)
                 await self._session.flush()
@@ -448,9 +459,54 @@ class SQLAlchemyEventStoreAdapter(EventStore):
             if len(matched.all()) != len(batch):
                 raise OptimisticLockException()
 
+    async def _advance_batch(self, versions: VersionGroups) -> None:
+        if len(versions) == 1:
+            await self._advance_grouped(versions)
+        else:
+            await self._advance_mixed(versions)
+
+    async def _advance_grouped(self, versions: VersionGroups) -> None:
+        for increment, expected in versions.items():
+            for batch in batched(expected, 500):
+                await self._advance_versions(batch, increment)
+
+    async def _advance_mixed(self, versions: VersionGroups) -> None:
+        rows = (
+            (*row, increment)
+            for increment, expected in versions.items()
+            for row in expected
+        )
+        stream = AggregateStreamModel
+
+        for batch in batched(rows, 500):
+            changes = values(
+                column("id", Uuid),
+                column("kind", String),
+                column("key", String),
+                column("version", BigInteger),
+                column("delta", BigInteger),
+                name="changes",
+            ).data(list(batch))
+
+            statement = (
+                update(stream)
+                .where(
+                    stream.aggregate_id == changes.c.id,
+                    stream.aggregate_type == changes.c.kind,
+                    stream.stream_key == changes.c.key,
+                    stream.current_version == changes.c.version,
+                )
+                .values(current_version=stream.current_version + changes.c.delta)
+                .returning(stream.aggregate_id)
+                .execution_options(synchronize_session="fetch")
+            )
+            updated = set(await self._session.scalars(statement))
+
+            await self._check_versions(tuple(row[:4] for row in batch), updated)
+
     async def _advance_versions(
         self,
-        expected: tuple[tuple[UUID, str, str, int], ...],
+        expected: tuple[ExpectedStream, ...],
         increment: int,
     ) -> None:
         stream = AggregateStreamModel
@@ -470,6 +526,13 @@ class SQLAlchemyEventStoreAdapter(EventStore):
         )
         updated = set(await self._session.scalars(statement))
 
+        await self._check_versions(expected, updated)
+
+    async def _check_versions(
+        self,
+        expected: tuple[ExpectedStream, ...],
+        updated: set[UUID],
+    ) -> None:
         for identity, _, _, version in expected:
             if identity in updated:
                 continue
