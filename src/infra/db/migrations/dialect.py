@@ -77,6 +77,8 @@ class MigrationDialect(CockroachDBDialect_asyncpg):
 
             if sql_type == "TIMESTAMPTZ":
                 column["type"] = sa.TIMESTAMP(timezone=True)
+            elif sql_type == "BYTES":
+                column["type"] = sa.LargeBinary()
             elif sql_type == "INT8":
                 column["type"] = sa.BigInteger()
             elif column["type"] is sa.types.NULLTYPE and "." in sql_type:

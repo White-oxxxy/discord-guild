@@ -10,12 +10,16 @@ from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
 )
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
+from src.infra.adapters.inbox_outbox.adapters.quarantine import (
+    SQLAlchemyQuarantineAdapter,
+)
 from src.infra.adapters.inbox_outbox.candidate_buffer import InboxCandidateBuffer
 from src.infra.adapters.inbox_outbox.candidate_selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -53,6 +57,19 @@ from src.infra.projections.directory import DirectoryPositionProjection
 class InboxSelectors:
     command: InboxCandidateSelector
     evidence: InboxCandidateSelector
+
+
+class QueueStorageProvider(Provider):
+    candidates = provide(
+        SQLAlchemyInboxCandidateReader,
+        provides=InboxCandidateReader,
+        scope=Scope.REQUEST,
+    )
+    quarantine = provide(
+        SQLAlchemyQuarantineAdapter, provides=Quarantine, scope=Scope.REQUEST
+    )
+    inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
+    outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
 
 
 class InboxOutboxProvider(Provider):
@@ -96,13 +113,6 @@ class InboxOutboxProvider(Provider):
             selectors.command.reset()
             selectors.evidence.reset()
 
-    candidates = provide(
-        SQLAlchemyInboxCandidateReader,
-        provides=InboxCandidateReader,
-        scope=Scope.REQUEST,
-    )
-    inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
-    outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
     member_evidence = provide(MemberEvidenceObservedHandler, scope=Scope.REQUEST)
     member_observed = provide(MemberObservedHandler, scope=Scope.REQUEST)
     directory_sync_observed = provide(DirectorySyncObservedHandler, scope=Scope.REQUEST)

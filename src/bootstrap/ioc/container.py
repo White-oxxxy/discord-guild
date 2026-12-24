@@ -11,7 +11,10 @@ from src.bootstrap.ioc.providers.infra.event_bus import EventBusProvider
 from src.bootstrap.ioc.providers.infra.event_store import EventStoreProvider
 from src.bootstrap.ioc.providers.infra.exporter import ExporterProvider
 from src.bootstrap.ioc.providers.infra.inbox_connection import InboxConnectionProvider
-from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxOutboxProvider
+from src.bootstrap.ioc.providers.infra.inbox_outbox import (
+    InboxOutboxProvider,
+    QueueStorageProvider,
+)
 from src.bootstrap.ioc.providers.infra.metrics import MetricsProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
 from src.bootstrap.ioc.providers.infra.sender import SignalSenderProvider
@@ -60,6 +63,7 @@ def create_container(
         TransactionalManagerProvider(),
         EventStoreProvider(),
         ReadersProvider(),
+        QueueStorageProvider(),
         InboxOutboxProvider(),
         *command_providers,
         *overrides,
