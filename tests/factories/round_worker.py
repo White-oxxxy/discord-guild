@@ -156,19 +156,21 @@ async def run(rounds: int) -> None:
         original = processor._handle
 
         async def timed(event: BaseIntegrationEvent) -> None:
-            start = monotonic()
             if sql and processor.subscription is InboxSubscription.COMMAND:
                 trace = CommandTrace()
                 token = current.set(trace)
                 try:
+                    start = trace.last = monotonic()
                     await original(event)
                     trace.switch("end")
+                    handled.set((start, trace.last))
                     trace_result.set(trace)
                 finally:
                     current.reset(token)
             else:
+                start = monotonic()
                 await original(event)
-            handled.set((start, monotonic()))
+                handled.set((start, monotonic()))
             if diagnose:
                 phase.set("finish")
 
