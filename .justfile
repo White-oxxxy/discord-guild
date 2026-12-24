@@ -177,3 +177,6 @@ load-checkpoint: _stand-host
 
 load-inbox-batch: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_inbox_batch.py tests/integration/infra/inbox_outbox/test_checkpoint_load.py::test_batch_cost
+
+load-batch-isolation: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_batch_isolation.py tests/integration/infra/inbox_outbox/test_batch_isolation_load.py

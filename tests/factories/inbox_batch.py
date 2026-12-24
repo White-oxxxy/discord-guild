@@ -25,6 +25,15 @@ from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
     slots=True,
     kw_only=True,
 )
+class BatchConflict(InboxMessageConflictException):
+    index: int
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
 class BatchInbox:
     session: AsyncSession
     mapper: InboxEventMapper
@@ -35,7 +44,7 @@ class BatchInbox:
         messages: dict[UUID, dict[str, object]] = {}
         deliveries: list[dict[str, object]] = []
 
-        for event in events:
+        for index, event in enumerate(events):
             message = self.mapper.to_message(
                 event, subscription=InboxSubscription.COMMAND
             )
@@ -43,7 +52,7 @@ class BatchInbox:
 
             if message.event_id in messages:
                 if messages[message.event_id] != values:
-                    raise InboxMessageConflictException(event_id=message.event_id)
+                    raise BatchConflict(event_id=message.event_id, index=index)
 
                 continue
 
@@ -53,7 +62,7 @@ class BatchInbox:
             for subscription in targets:
                 deliveries.append(self._delivery(message, subscription))
 
-        await self._insert_messages(messages)
+        await self._insert_messages(messages, events)
 
         row = InboxDeliveryModel
         await self.session.execute(
@@ -76,7 +85,11 @@ class BatchInbox:
             if column.server_default is None
         }
 
-    async def _insert_messages(self, messages: dict[UUID, dict[str, object]]) -> None:
+    async def _insert_messages(
+        self,
+        messages: dict[UUID, dict[str, object]],
+        events: Sequence[BaseIntegrationEvent],
+    ) -> None:
         row = InboxMessageModel
         inserted = await self.session.scalars(
             insert(row)
@@ -102,5 +115,8 @@ class BatchInbox:
             select(row.event_id).where(or_(*matches))
         )
 
-        for identity in existing - set(confirmed):
-            raise InboxMessageConflictException(event_id=identity)
+        conflicts = existing - set(confirmed)
+
+        for index, event in enumerate(events):
+            if event.event_id in conflicts:
+                raise BatchConflict(event_id=event.event_id, index=index)

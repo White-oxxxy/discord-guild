@@ -8,6 +8,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
+from src.infra.adapters.inbox_outbox.quarantine import (
+    BarrierScope,
+    KafkaRecord,
+    ProcessingBarrier,
+)
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
@@ -97,10 +103,15 @@ class CheckpointWriter:
         expected: Position,
         events: list[GuildMemberObservedIntegrationEvent],
         *,
+        blocked: KafkaRecord | None = None,
         after_read: Callable[[], Awaitable[None]] | None = None,
     ) -> Position:
         attempts = 0
         target = replace(expected, offset=expected.offset + len(events))
+        if blocked is not None:
+            assert self.bulk and self.fenced
+            assert blocked.offset == target.offset
+
         condition = " AND ownership_epoch = :epoch" if self.fenced else ""
         statement = text(
             """
@@ -127,20 +138,28 @@ class CheckpointWriter:
                         assert await self.read(session) == expected
                         await after_read()
 
-                    if self.bulk:
+                    if self.bulk and events:
                         adapter = BatchInbox(
                             session=session,
                             mapper=await scope.get(InboxEventMapper),
                             convertor=await scope.get(InboxMessageModelConvertor),
                         )
                         await adapter.add(events)
-                    else:
+                    elif events:
                         inbox = await scope.get(Inbox)
 
                         for item in events:
                             await inbox.add(
                                 item, subscription=InboxSubscription.COMMAND
                             )
+
+                    if blocked is not None:
+                        quarantine = await scope.get(Quarantine)
+                        await quarantine.register(
+                            blocked,
+                            error_code="inbox_message_conflict",
+                            barriers=(ProcessingBarrier(scope=BarrierScope.PARTITION),),
+                        )
 
                     updated = await session.scalar(
                         statement,

@@ -7,6 +7,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.bootstrap.ioc.container import create_container
 from src.infra.db.models.base import BaseModel
 from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
+from src.infra.db.models.quarantine import (
+    InboxProcessingBarrierModel,
+    KafkaQuarantineModel,
+)
 from tests.ioc.database import engine_provider
 
 
@@ -19,7 +23,12 @@ async def checkpoint_app(
             BaseModel.metadata.create_all,
             tables=[
                 BaseModel.metadata.tables[model.__tablename__]
-                for model in (InboxMessageModel, InboxDeliveryModel)
+                for model in (
+                    InboxMessageModel,
+                    InboxDeliveryModel,
+                    KafkaQuarantineModel,
+                    InboxProcessingBarrierModel,
+                )
             ],
         )
         await connection.exec_driver_sql("""
