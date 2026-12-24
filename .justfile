@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-handler-profile: _stand-host
+    GUILD_HANDLER_PROFILE=1 GUILD_SQL_PHASES=1 GUILD_STORE_SQL=1 GUILD_COMPARE_SEARCH=1 just load-evidence-conflicts
+
 load-search-latency: _stand-host
     GUILD_SEARCH_LATENCY=1 GUILD_COMPARE_SEARCH=1 just load-evidence-conflicts
 

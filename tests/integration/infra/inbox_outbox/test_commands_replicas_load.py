@@ -281,6 +281,11 @@ async def test_replicas(
         profiles = [(3, 2)] * len(comparison)
 
     compare_search = diagnose and os.getenv("GUILD_COMPARE_SEARCH") == "1"
+    profile_handler = compare_search and os.getenv("GUILD_HANDLER_PROFILE") == "1"
+    if profile_handler:
+        assert sql and os.getenv("GUILD_STORE_SQL") == "1"
+        comparison = [(rate, True) for rate in (6, 10, 15, 20, 20, 15, 10, 6)]
+
     latency = compare_search and os.getenv("GUILD_SEARCH_LATENCY") == "1"
     if latency:
         comparison = [(10, split) for _, split in comparison]
@@ -593,9 +598,8 @@ async def test_replicas(
                     peaks.append(int(parts[1]))
 
         if sql:
-            report_sql(
-                paths[0].read_text().splitlines(), series, rate, deferred, origin
-            )
+            lines = [line for path in paths for line in path.read_text().splitlines()]
+            report_sql(lines, series, rate, deferred, origin)
         if deferred:
             assert min(records["evidence", i][0] for i in commits) >= max(
                 records["command", i][1] for i in commits
@@ -623,7 +627,7 @@ async def test_replicas(
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
 
             if compare or compare_open or compare_save:
-                latency = [
+                delivery_ms = [
                     round(1000 * (records[sub, i][1] - t), 3)
                     for i, t in commits.items()
                 ]
@@ -639,7 +643,7 @@ async def test_replicas(
                     variant = f"save series={series} batch={int(save_batch)}"
 
                 print(
-                    f"phase={variant} sub={sub} pending={pending} ms={json.dumps(latency)}",
+                    f"phase={variant} sub={sub} pending={pending} ms={json.dumps(delivery_ms)}",
                     flush=True,
                 )
 

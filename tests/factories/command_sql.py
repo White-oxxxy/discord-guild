@@ -19,6 +19,7 @@ from src.application.command.member.confirm_member_presence.handler import (
 from src.application.command.observation import ObservationHandler
 from src.infra.adapters.event_bus import EventBusAdapter
 from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
+from src.infra.adapters.event_store.reevaluation import MemberReevaluationQueue
 from src.infra.adapters.event_store.sequences import EventSequences
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
@@ -146,6 +147,16 @@ def command_sql(enabled: bool) -> Iterator[None]:
         (store, "open_stream", "stream"),
         (store, "save_batch", "write"),
     ]
+    if os.getenv("GUILD_HANDLER_PROFILE") == "1":
+        targets.extend(
+            [
+                (DirectoryPositionProjection, "_advance", "progress"),
+                (EventSequences, "allocate", "allocate"),
+                (MemberReevaluationQueue, "enqueue", "reevaluate"),
+                (store, "_advance_batch", "versions"),
+            ]
+        )
+
     for method in (
         "find_stream",
         "has_observation",
@@ -180,6 +191,28 @@ def command_sql(enabled: bool) -> Iterator[None]:
 def report_sql(
     lines: list[str], series: int, rate: int, deferred: bool, origin: float
 ) -> None:
+    if os.getenv("GUILD_HANDLER_PROFILE") == "1":
+        completed = {}
+        for line in lines:
+            if line.startswith("stage command "):
+                values = line.split()
+                before, after, end = map(float, (values[6], values[7], values[9]))
+                if end >= origin:
+                    completed[end] = (after - before) * 1000
+        assert len(completed) == rate * 24
+
+        for line in lines:
+            if not line.startswith("sql "):
+                continue
+            _, stamp, raw = line.split(maxsplit=2)
+            if float(stamp) < origin:
+                continue
+            phases = json.loads(raw)
+            measured = sum(sample[0] for sample in phases.values())
+            assert abs(completed.pop(float(stamp)) - measured) < 1
+
+        assert not completed
+
     if STORE_SQL:
         queries: dict[str, dict[str, list[float]]] = {
             "active": defaultdict(list),
