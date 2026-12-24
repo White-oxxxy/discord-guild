@@ -17,6 +17,7 @@ on:
           - load-commands-connection
           - load-commands-idle
           - load-commands-rounds
+          - load-member-outbox
           - load-commands-outbox
           - load-commands-sql
           - load-commands-rates

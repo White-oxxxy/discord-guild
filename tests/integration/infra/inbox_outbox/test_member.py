@@ -1,5 +1,6 @@
 from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
@@ -21,7 +22,11 @@ from src.domain.event.member import (
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxSubscription,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
@@ -338,7 +343,13 @@ async def test_unchanged_member_in_sync(
     )
 
     await _deliver(queue_request, member_observed)
-    await _deliver(queue_request, snapshot)
+    with (
+        patch.object(outbox, "add", wraps=outbox.add) as single,
+        patch.object(outbox, "add_many", wraps=outbox.add_many) as batch,
+    ):
+        await _deliver(queue_request, snapshot)
+        single.assert_awaited_once()
+        batch.assert_not_awaited()
 
     async with manager.transaction():
         events, revisions = await _published(outbox)
@@ -449,3 +460,76 @@ async def test_confirmation_uses_event_store_without_prior_publication(
 
         _, published = await _published(outbox)
         assert [event.event_id for event in published] == [second.event_id]
+
+
+async def test_unchanged_member_update_skips_publication(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    outbox = await queue_request.get(Outbox)
+    await _deliver(queue_request, member_observed)
+    update = replace(member_update(member_observed), roles=member_observed.roles)
+    with (
+        patch.object(outbox, "add", wraps=outbox.add) as single,
+        patch.object(outbox, "add_many", wraps=outbox.add_many) as batch,
+    ):
+        await _deliver(queue_request, update)
+        single.assert_not_awaited()
+        batch.assert_not_awaited()
+
+
+async def test_member_batch_conflict_defers_and_retries(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(InboxProcessor)
+    session = await queue_request.get(AsyncSession)
+    outbox = await queue_request.get(Outbox)
+    store = await queue_request.get(EventStore)
+    add_many = outbox.add_many
+    event = replace(
+        member_observed, stream_position=1, joined_at=member_observed.observed_at
+    )
+
+    async def duplicate(events: tuple[BaseIntegrationEvent, ...]) -> None:
+        assert len(events) == 5
+        await add_many((*events, events[0]))
+
+    async with session.begin():
+        await inbox.add(event, subscription=COMMAND)
+
+    with patch.object(outbox, "add_many", side_effect=duplicate):
+        assert (
+            await processor.process_with_recovery(delay_ms=0) == DeferralOutcome.SAVED
+        )
+
+    row = InboxDeliveryModel
+    state = select(
+        row.status, row.failure_count, row.last_error_code, row.next_attempt_at
+    ).where(row.subscription == COMMAND, row.event_id == event.event_id)
+    async with session.begin():
+        status, failures, code, retry_at = (await session.execute(state)).one()
+        assert status == MessageStatus.PENDING
+        assert failures == 1
+        assert code == "OutboxBatchIntegrityException"
+        assert retry_at is not None
+        assert await store.find_stream(MEMBER) is None
+        assert await store.find_stream(PROFILE) is None
+        assert await session.scalar(select(OutboxMessageModel.id)) is None
+
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() is None
+
+    async with session.begin():
+        assert (await session.execute(state)).one() == (
+            MessageStatus.PROCESSED,
+            1,
+            None,
+            None,
+        )
+        assert await store.find_stream(MEMBER) is not None
+        assert await store.find_stream(PROFILE) is not None
+        events, revisions = await _published(outbox)
+        assert len(events) == 2
+        assert [item.stream_position for item in revisions] == [1, 2, 3]

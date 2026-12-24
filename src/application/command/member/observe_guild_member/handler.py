@@ -220,7 +220,10 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
                     revision = MemberHistoryFactoryV1.from_entry(entry, history)
                     publications.append(revision)
 
-            if publications:
+            if len(publications) == 1:
+                await self._event_bus.publish(publications[0])
+
+            elif publications:
                 await self._event_bus.publish(tuple(publications))
 
     @staticmethod

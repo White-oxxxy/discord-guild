@@ -160,6 +160,10 @@ load-mixed: _stand-host
 load-crdb-memory: _stand-host
     GUILD_MEMORY_PROFILE=1 just load-mixed
 
+load-member-outbox: _stand-host
+    just feature tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_member_recovery.py tests/integration/infra/inbox_outbox/test_member_revisions.py tests/integration/infra/inbox_outbox/test_evidence_subscription.py
+    just load-commands-outbox
+
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
