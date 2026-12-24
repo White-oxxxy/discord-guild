@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-profile-race: _stand-host
+    just feature tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_transaction_retry.py
+
 load-version-update: _stand-host
     just feature tests/integration/infra/db/test_event_store.py tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_transaction_retry.py
     GUILD_STORE_SQL=1 GUILD_VERSION_UPDATE=1 uv run --locked pytest -q -s --tb=short tests/integration/infra/db/test_version_update_load.py

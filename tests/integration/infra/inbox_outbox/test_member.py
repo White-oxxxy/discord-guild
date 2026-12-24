@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
@@ -6,7 +7,7 @@ from uuid import UUID, uuid4
 import pytest
 from dishka import AsyncContainer
 from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
@@ -19,6 +20,7 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
 )
+from src.domain.event.profile import DiscordProfileDomainEvent
 from src.domain.event_store.base import (
     AggregateType,
     EventStore,
@@ -61,6 +63,7 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberSnapshotIntegrationEvent,
 )
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.models.event_store import (
     AggregateStreamModel,
     EventSequenceEntryModel,
@@ -619,3 +622,131 @@ async def test_member_and_profile_version_conflict_rolls_back_both(
             str(member.value),
         ]
         assert [item.stream_position for item in revisions] == [1, 2, 3]
+
+
+async def test_two_guilds_retry_shared_profile(
+    queue_request: AsyncContainer,
+    container: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    store = await queue_request.get(EventStore)
+    other = replace(MEMBER, guild_id="55")
+    identity = uuid4()
+    later = member_observed.observed_at + timedelta(seconds=1)
+    second = replace(
+        member_observed,
+        event_id=uuid4(),
+        aggregate_id=str(identity),
+        observation_id=identity,
+        guild_id="55",
+        source_key="session-2:43",
+        observed_at=later,
+        accurate_at=later,
+        discord_profile=ObservedDiscordProfile(username="alice_updated"),
+    )
+
+    async with session.begin():
+        profile = await store.get_or_create_stream(PROFILE)
+        first_member = await store.get_or_create_stream(MEMBER)
+        second_member = await store.get_or_create_stream(other)
+
+    async def verify(committed: int) -> set[UUID]:
+        async with session.begin():
+            for stream, size in (
+                (profile, committed),
+                (first_member, 4),
+                (second_member, 4 if committed == 2 else 0),
+            ):
+                assert (await store.get_current_agg_version(stream)).value == size
+                history = await store.load(stream)
+                assert [event.aggregate_version.value for event in history] == list(
+                    range(1, size + 1)
+                )
+
+            history = await store.load(profile)
+            expected = (member_observed.observation_id, identity)[:committed]
+            for event, observation_id in zip(history, expected, strict=True):
+                assert isinstance(event, DiscordProfileDomainEvent)
+                assert event.observation.observation_id == observation_id
+
+            state = DiscordProfileAggregate.rehydrate(history)
+            assert state.profile is not None
+            assert state.profile.username == (
+                "alice" if committed == 1 else "alice_updated"
+            )
+
+            entries = list(await session.scalars(select(EventSequenceEntryModel)))
+            assert sorted((row.sequence_key, row.position) for row in entries) == [
+                (guild, position)
+                for guild in ("11", "55")[:committed]
+                for position in range(1, 4)
+            ]
+
+            ids = list(await session.scalars(select(OutboxMessageModel.event_id)))
+            assert len(ids) == len(set(ids)) == committed * 5
+            assert {row.id for row in entries} <= set(ids)
+            return set(ids)
+
+    ready = asyncio.Barrier(2)
+    committed = asyncio.Event()
+    attempts: list[int] = []
+    original_ids: set[UUID] = set()
+
+    async def write(event: GuildMemberObservedIntegrationEvent) -> None:
+        async with (
+            AsyncSession(migration_engine) as writer,
+            container(context={AsyncSession: writer}) as request,
+        ):
+            repository = await request.get(EventStore)
+            handler = await request.get(MemberObservedHandler)
+            save = repository.save_batch
+
+            async def synchronized_save(
+                streams: list[StreamAppend], *, observation_id: UUID
+            ) -> list[SequenceEntry]:
+                assert observation_id == event.observation_id
+                assert [len(stream.events) for stream in streams] == [1, 4]
+                version = streams[0].expected_version.value
+                assert streams[1].expected_version.value == 0
+
+                if event is second:
+                    assert version == len(attempts)
+                    attempts.append(version)
+
+                if version == 0:
+                    await ready.wait()
+                    if event is second:
+                        await committed.wait()
+
+                return await save(streams, observation_id=observation_id)
+
+            async def apply() -> None:
+                if event is second and attempts:
+                    assert not writer.in_transaction()
+                    original_ids.update(await verify(1))
+
+                async with writer.begin():
+                    await handler.handle(event)
+
+            with patch.object(repository, "save_batch", new=synchronized_save):
+                await TransactionRetry().run(apply)
+
+            if event is member_observed:
+                committed.set()
+
+    async with asyncio.timeout(30), asyncio.TaskGroup() as group:
+        group.create_task(write(member_observed))
+        group.create_task(write(second))
+
+    assert attempts == [0, 1]
+    ids = await verify(2)
+    assert original_ids < ids
+
+    handler = await queue_request.get(MemberObservedHandler)
+    for event in (member_observed, second):
+        async with session.begin():
+            await handler.handle(event)
+
+    assert await verify(2) == ids
