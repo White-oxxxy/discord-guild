@@ -167,6 +167,10 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-save-batch: _stand-host
+    just feature tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_member_recovery.py tests/integration/infra/inbox_outbox/test_member_revisions.py tests/integration/infra/inbox_outbox/test_transaction_retry.py tests/integration/infra/inbox_outbox/test_evidence_subscription.py
+    GUILD_COMPARE_SAVE=1 just load-store-sql
+
 load-open-stream: _stand-host
     just feature tests/integration/infra/db/test_event_store.py tests/integration/infra/inbox_outbox/test_member.py tests/integration/infra/inbox_outbox/test_role.py tests/integration/infra/inbox_outbox/test_coverage.py tests/integration/infra/inbox_outbox/test_transaction_retry.py
     GUILD_COMPARE_OPEN=1 just load-store-sql

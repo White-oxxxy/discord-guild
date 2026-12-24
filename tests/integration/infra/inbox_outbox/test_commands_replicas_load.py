@@ -254,6 +254,7 @@ async def test_replicas(
     sql = rates and os.getenv("GUILD_SQL_PHASES") == "1"
     compare = sql and os.getenv("GUILD_COMPARE_OUTBOX") == "1"
     compare_open = sql and os.getenv("GUILD_COMPARE_OPEN") == "1"
+    compare_save = sql and os.getenv("GUILD_COMPARE_SAVE") == "1"
     comparison = [(10, False), (10, True), (15, True), (15, False)]
     comparison += comparison[::-1]
     profiles = [(1, 2)] * len(matrix) if rates else order + order[::-1]
@@ -266,7 +267,8 @@ async def test_replicas(
             locked = False
         batch = compare and deferred
         fast_open = compare_open and deferred
-        if compare or compare_open:
+        save_batch = compare_save and deferred
+        if compare or compare_open or compare_save:
             deferred = False
 
         config_path.write_text(
@@ -328,6 +330,9 @@ async def test_replicas(
                             "read-always"
                             if compare_open and not fast_open
                             else "normal",
+                            "separate-saves"
+                            if compare_save and not save_batch
+                            else "save-batch",
                             stdout=log,
                         )
                     )
@@ -541,16 +546,20 @@ async def test_replicas(
                         assert entered >= released[identity]
                     timings[kind].append(round(1000 * (done - released[identity]), 2))
 
-            if compare or compare_open:
+            if compare or compare_open or compare_save:
                 latency = [
                     round(1000 * (records[sub, i][1] - t), 3)
                     for i, t in commits.items()
                 ]
                 pending = sum(records[sub, i][1] > origin + 24 for i in commits)
+                variant = f"outbox series={series} batch={int(batch)}"
+                if compare_open:
+                    variant = f"open series={series} fast={int(fast_open)}"
+                elif compare_save:
+                    variant = f"save series={series} batch={int(save_batch)}"
+
                 print(
-                    f"phase=open series={series} fast={int(fast_open)} sub={sub} pending={pending} ms={json.dumps(latency)}"
-                    if compare_open
-                    else f"phase=outbox series={series} batch={int(batch)} sub={sub} pending={pending} ms={json.dumps(latency)}",
+                    f"phase={variant} sub={sub} pending={pending} ms={json.dumps(latency)}",
                     flush=True,
                 )
 

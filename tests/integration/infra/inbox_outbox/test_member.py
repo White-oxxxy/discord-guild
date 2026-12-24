@@ -1,11 +1,11 @@
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
@@ -19,7 +19,14 @@ from src.domain.event.member import (
     MemberFactTimeConfirmedDomainEvent,
     MemberRoleEndedWithMembershipDomainEvent,
 )
-from src.domain.event_store.base import AggregateType, EventStore, StreamKey
+from src.domain.event_store.base import (
+    AggregateType,
+    EventStore,
+    SequenceEntry,
+    StreamAppend,
+    StreamKey,
+)
+from src.domain.event_store.exception import OptimisticLockException
 from src.domain.values.member.base import MemberKey
 from src.domain.values.profile.base import DiscordProfile, MemberProfile
 from src.infra.adapters.inbox_outbox.message import (
@@ -54,6 +61,10 @@ from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberSnapshotIntegrationEvent,
 )
 from src.infra.adapters.observations.member.handler import MemberObservedHandler
+from src.infra.db.models.event_store import (
+    AggregateStreamModel,
+    EventSequenceEntryModel,
+)
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.history import observation
@@ -538,4 +549,73 @@ async def test_member_batch_conflict_defers_and_retries(
         assert await store.find_stream(PROFILE) is not None
         events, revisions = await _published(outbox)
         assert len(events) == 2
+        assert [item.stream_position for item in revisions] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("conflict", [PROFILE, MEMBER])
+async def test_member_and_profile_version_conflict_rolls_back_both(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    conflict: StreamKey,
+) -> None:
+    store = await queue_request.get(EventStore)
+    session = await queue_request.get(AsyncSession)
+    outbox = await queue_request.get(Outbox)
+    handler = await queue_request.get(MemberObservedHandler)
+    save = store.save_batch
+
+    async with session.begin():
+        profile = await store.get_or_create_stream(PROFILE)
+        member = await store.get_or_create_stream(MEMBER)
+
+    async def concurrent_update(
+        streams: list[StreamAppend], *, observation_id: UUID
+    ) -> list[SequenceEntry]:
+        assert observation_id == member_observed.observation_id
+        assert [stream.events[0].aggregate_id for stream in streams] == [
+            profile,
+            member,
+        ]
+        assert all(stream.expected_version.value == 0 for stream in streams)
+        changed = profile if conflict == PROFILE else member
+        await session.execute(
+            update(AggregateStreamModel)
+            .where(AggregateStreamModel.aggregate_id == changed.value)
+            .values(current_version=1)
+        )
+        return await save(streams, observation_id=observation_id)
+
+    with (
+        patch.object(store, "save_batch", side_effect=concurrent_update),
+        pytest.raises(OptimisticLockException),
+    ):
+        async with session.begin():
+            await handler.handle(member_observed)
+
+    async with session.begin():
+        for stream_id in (profile, member):
+            assert (await store.get_current_agg_version(stream_id)).value == 0
+            assert await store.load(stream_id) == []
+        assert await session.scalar(select(EventSequenceEntryModel.id)) is None
+        assert await session.scalar(select(OutboxMessageModel.id)) is None
+
+    async with session.begin():
+        await handler.handle(member_observed)
+    async with session.begin():
+        await handler.handle(member_observed)
+        for stream_id in (profile, member):
+            history = await store.load(stream_id)
+            assert history
+            assert (await store.get_current_agg_version(stream_id)).value == len(
+                history
+            )
+            assert await store.has_observation(
+                stream_id, member_observed.observation_id
+            )
+
+        events, revisions = await _published(outbox)
+        assert [item.aggregate_id for item in events] == [
+            str(profile.value),
+            str(member.value),
+        ]
         assert [item.stream_position for item in revisions] == [1, 2, 3]

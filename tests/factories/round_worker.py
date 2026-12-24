@@ -10,10 +10,16 @@ from time import monotonic
 from unittest.mock import patch
 from uuid import UUID
 
+from src.application.command.member.observe_guild_member.handler import (
+    ObserveGuildMemberCommandHandler,
+)
 from src.bootstrap.commands import InboxRunner
 from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
-from src.domain.event_store.base import StreamKey, StreamOpenResult
+from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.profile.base import DiscordProfileAggregate
+from src.domain.event.base import DomainEvent
+from src.domain.event_store.base import SequenceEntry, StreamKey, StreamOpenResult
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
@@ -192,7 +198,20 @@ async def run(rounds: int) -> None:
         stream = await open_stream(adapter, key)
         return StreamOpenResult(aggregate_id=stream.aggregate_id, created=False)
 
+    async def separate_saves(
+        handler: ObserveGuildMemberCommandHandler,
+        observation_id: UUID,
+        member: GuildMemberAggregate,
+        profile: DiscordProfileAggregate | None,
+    ) -> tuple[list[DomainEvent], list[SequenceEntry]]:
+        if profile is not None:
+            await handler._save(observation_id, profile)
+        return await handler._save(observation_id, member)
+
     with (
+        patch.object(ObserveGuildMemberCommandHandler, "_save_changes", separate_saves)
+        if "separate-saves" in sys.argv
+        else nullcontext(),
         patch.object(SQLAlchemyEventStoreAdapter, "open_stream", read_always)
         if "read-always" in sys.argv
         else nullcontext(),

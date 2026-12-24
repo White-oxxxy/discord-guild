@@ -1,6 +1,7 @@
 import logging
 from dataclasses import dataclass
 from typing import override
+from uuid import UUID
 
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
 from src.application.command.member.late import LateMemberResolver
@@ -16,7 +17,6 @@ from src.application.command.member.reconciliation import MemberTransitionRecove
 from src.application.command.member.snapshots import SnapshotFactory
 from src.application.command.member.validator import MemberCommandValidator
 from src.application.command.observation import ObservationHandler
-from src.application.event.member import DiscordProfileSnapshot
 from src.application.ports.event_bus import EventBus, PublishedEvent
 from src.application.ports.readers.directory_position.reader import (
     DirectoryPositionReader,
@@ -39,7 +39,13 @@ from src.domain.event.member import (
     MemberRoleAssignedDomainEvent,
     MemberRoleDiscoveredDomainEvent,
 )
-from src.domain.event_store.base import MEMBER_HISTORY, AggregateType, StreamKey
+from src.domain.event_store.base import (
+    MEMBER_HISTORY,
+    AggregateType,
+    SequenceEntry,
+    StreamAppend,
+    StreamKey,
+)
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.profile import DiscordProfileEventFactory
 from src.domain.values.entity import EntityIdValue
@@ -186,13 +192,17 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
             ):
                 raise ObservationIdentityConflictException()
 
-            publications: list[PublishedEvent] = []
+            profile = None
             if historical is None:
                 profile = await self._observe_profile(command, observation)
-                if profile is not None:
-                    publications.append(profile)
 
-            saved, entries = await self._save(command.observation_id, member)
+            saved, entries = await self._save_changes(
+                command.observation_id, member, profile
+            )
+
+            publications: list[PublishedEvent] = []
+            if profile is not None:
+                publications.append(SnapshotFactory.from_profile(profile))
 
             if historical is not None:
                 context.unchanged = not saved
@@ -266,7 +276,7 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         self,
         command: ObserveGuildMemberCommand,
         observation: MemberObservation,
-    ) -> DiscordProfileSnapshot | None:
+    ) -> DiscordProfileAggregate | None:
         if command.discord_profile is None:
             return None
 
@@ -288,6 +298,39 @@ class ObserveGuildMemberCommandHandler(ObservationHandler[ObserveGuildMemberComm
         )
         profile.observe(event)
 
-        await self._save(command.observation_id, profile)
+        return profile
 
-        return SnapshotFactory.from_profile(profile)
+    async def _save_changes(
+        self,
+        observation_id: UUID,
+        member: GuildMemberAggregate,
+        profile: DiscordProfileAggregate | None,
+    ) -> tuple[list[DomainEvent], list[SequenceEntry]]:
+        if profile is None:
+            return await self._save(observation_id, member)
+
+        streams = []
+        profile_events = profile.pull_events()
+        if profile_events:
+            streams.append(
+                StreamAppend(
+                    events=profile_events, expected_version=profile.loaded_version
+                )
+            )
+
+        member_events = member.pull_events()
+        if member_events:
+            streams.append(
+                StreamAppend(
+                    events=member_events, expected_version=member.loaded_version
+                )
+            )
+
+        if not streams:
+            return [], []
+
+        entries = await self._event_store.save_batch(
+            streams,
+            observation_id=observation_id,
+        )
+        return member_events, entries

@@ -21,7 +21,12 @@ from src.application.command.member.observe_guild_member.handler import (
 from src.application.command.member.validator import MemberCommandValidator
 from src.application.ports.event_bus import EventBus
 from src.domain.aggregates.member.base import GuildMemberAggregate
-from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
+from src.domain.aggregates.profile.base import DiscordProfileAggregate
+from src.domain.event.member import (
+    GuildMemberDiscoveredDomainEvent,
+    MemberFactTimeConfirmedDomainEvent,
+)
+from src.domain.event.profile import DiscordProfileDiscoveredDomainEvent
 from src.domain.event_store.base import (
     AggregateType,
     EventStore,
@@ -31,8 +36,8 @@ from src.domain.event_store.base import (
 from src.domain.factories.member import MemberEventFactory
 from src.domain.factories.member_revision import MemberRevisionFactory
 from src.domain.values.member.base import MemberKey, Source
-from src.domain.values.profile.base import MemberProfile
-from tests.factories.history import observation, roles
+from src.domain.values.profile.base import DiscordProfile, MemberProfile
+from tests.factories.history import observation, profile_observation, roles
 
 
 @pytest.fixture
@@ -289,3 +294,62 @@ async def test_open_member_stream(
     assert aggregate.loaded_version == member.loaded_version
     assert not history
     assert not aggregate.pull_events()
+
+
+@pytest.mark.parametrize(
+    ("change_profile", "change_member"),
+    [(True, True), (True, False), (False, True), (False, False)],
+)
+async def test_save_only_changed_streams(
+    member: GuildMemberAggregate,
+    profile: DiscordProfileAggregate,
+    member_key: MemberKey,
+    change_profile: bool,
+    change_member: bool,
+) -> None:
+    store = AsyncMock(spec=EventStore)
+    store.save_batch.return_value = []
+    handler = ObserveGuildMemberCommandHandler(
+        _observations=MemberObservationFactory(),
+        _event_store=store,
+        _member_roles=AsyncMock(),
+        _positions=AsyncMock(),
+        _validator=MemberCommandValidator(),
+        _late=AsyncMock(),
+        _recovery=AsyncMock(),
+        _event_bus=AsyncMock(),
+    )
+    observation_id = uuid4()
+    expected = []
+    if change_profile:
+        profile.observe(
+            DiscordProfileDiscoveredDomainEvent(
+                aggregate_id=profile.id,
+                observation=profile_observation(1),
+                profile=DiscordProfile(username="alice"),
+            )
+        )
+        expected.append(profile.id)
+    if change_member:
+        member.observe(
+            GuildMemberDiscoveredDomainEvent(
+                aggregate_id=member.id, observation=observation(member_key, 1)
+            )
+        )
+        expected.append(member.id)
+
+    saved, entries = await handler._save_changes(observation_id, member, profile)
+
+    assert [event.aggregate_id for event in saved] == (
+        [member.id] if change_member else []
+    )
+    assert not entries
+    store.save.assert_not_awaited()
+    if not expected:
+        store.save_batch.assert_not_awaited()
+        return
+
+    store.save_batch.assert_awaited_once()
+    call = store.save_batch.await_args
+    assert call.kwargs["observation_id"] == observation_id
+    assert [stream.events[0].aggregate_id for stream in call.args[0]] == expected
