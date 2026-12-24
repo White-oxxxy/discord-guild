@@ -25,6 +25,14 @@ from src.infra.adapters.inbox_outbox.config_validator import InboxConfigValidato
 from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.config_validator import LoggingConfigValidator
+from src.infra.adapters.message_broker.config_validator import (
+    KafkaConfigValidator,
+    SchemaRegistryConfigValidator,
+)
+from src.infra.adapters.message_broker.settings import (
+    KafkaSettings,
+    SchemaRegistrySettings,
+)
 from src.infra.adapters.metrics.config_validator import MetricsConfigValidator
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
 from src.infra.adapters.taskiq.config_validator import (
@@ -73,6 +81,17 @@ def _section[T](
 
 _retort = Retort(
     recipe=[
+        *_section(
+            KafkaSettings,
+            KafkaConfigValidator.validate,
+            sasl_username="KAFKA_SASL_USERNAME",
+            sasl_password="KAFKA_SASL_PASSWORD",
+        ),
+        *_section(
+            SchemaRegistrySettings,
+            SchemaRegistryConfigValidator.validate,
+            basic_auth_user_info="SCHEMA_REGISTRY_BASIC_AUTH_USER_INFO",
+        ),
         *_section(InboxSettings, InboxConfigValidator.validate),
         *_section(SchedulerSettings, SchedulerConfigValidator.validate),
         *_section(SignalSenderSettings, SignalSenderConfigValidator.validate),

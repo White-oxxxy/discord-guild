@@ -1,0 +1,181 @@
+sha256 = "65024712013299a34f7620196b366546885c76998dc28e6d8eccd42f6219ac89"
+version = "1.9.0"
+
+[events.v1]
+CollectionCoverageChangedIntegrationEvent = { source_context = "Collector", event_type = "collection.coverage.changed", aggregate_type = "CollectionCoverage" }
+DiscordProfileSnapshotIntegrationEvent = { source_context = "GuildDirectory", event_type = "discord.profile.snapshot", aggregate_type = "DiscordProfile" }
+EmojiReactionClearObservedIntegrationEvent = { source_context = "Collector", event_type = "reaction.emoji_cleared", aggregate_type = "DiscordObservation" }
+EmojiReactionsClearedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.emoji_cleared", aggregate_type = "MessageReactions" }
+EventDeletedIntegrationEvent = { source_context = "Core", event_type = "core.event_deleted", aggregate_type = "Event" }
+GuildChannelDeletedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.channel.deleted", aggregate_type = "GuildChannel" }
+GuildChannelSnapshotIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.channel.snapshot", aggregate_type = "GuildChannel" }
+GuildDirectorySyncObservedIntegrationEvent = { source_context = "Collector", event_type = "guild.directory_sync.observed", aggregate_type = "DiscordObservation" }
+GuildHistoryCoverageChangedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.history.coverage_changed", aggregate_type = "GuildHistoryCoverage" }
+GuildMemberAuditObservedIntegrationEvent = { source_context = "Collector", event_type = "guild.member_audit.observed", aggregate_type = "DiscordObservation" }
+GuildMemberObservedIntegrationEvent = { source_context = "Collector", event_type = "guild.member.observed", aggregate_type = "DiscordObservation" }
+GuildMemberRoleRecordedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.member_role.recorded", aggregate_type = "GuildMember" }
+GuildMemberSnapshotIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.member.snapshot", aggregate_type = "GuildMember" }
+GuildMemberSyncCompletedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.member_sync.completed", aggregate_type = "GuildMemberSync" }
+GuildMemberSyncFailedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.member_sync.failed", aggregate_type = "GuildMemberSync" }
+GuildMemberSyncStartedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.member_sync.started", aggregate_type = "GuildMemberSync" }
+GuildMembershipEndedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.membership.ended", aggregate_type = "GuildMember" }
+GuildMembershipRecordedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.membership.recorded", aggregate_type = "GuildMember" }
+GuildRoleDeletedIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.role.deleted", aggregate_type = "GuildRole" }
+GuildRoleObservedIntegrationEvent = { source_context = "Collector", event_type = "guild.role.observed", aggregate_type = "DiscordObservation" }
+GuildRoleSnapshotIntegrationEvent = { source_context = "GuildDirectory", event_type = "guild.role.snapshot", aggregate_type = "GuildRole" }
+MediaStagedIntegrationEvent = { source_context = "Collector", event_type = "media.staged", aggregate_type = "MediaCapture" }
+MediaStoredIntegrationEvent = { source_context = "Analytics", event_type = "media.stored", aggregate_type = "MediaCapture" }
+MessageCreatedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.message.created", aggregate_type = "Message" }
+MessageDeletedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.message.deleted", aggregate_type = "Message" }
+MessageDeletionObservedIntegrationEvent = { source_context = "Collector", event_type = "message.deleted", aggregate_type = "DiscordObservation" }
+MessageDiscoveredInHistoryIntegrationEvent = { source_context = "Analytics", event_type = "analytics.message.discovered_in_history", aggregate_type = "Message" }
+MessageEditedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.message.edited", aggregate_type = "Message" }
+MessageObservedIntegrationEvent = { source_context = "Collector", event_type = "message.observed", aggregate_type = "DiscordObservation" }
+MessageReactionClosedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.message_closed", aggregate_type = "MessageReactions" }
+MessageUpdateObservedIntegrationEvent = { source_context = "Collector", event_type = "message.updated", aggregate_type = "DiscordObservation" }
+MessagesBulkDeletionObservedIntegrationEvent = { source_context = "Collector", event_type = "messages.bulk_deleted", aggregate_type = "DiscordObservation" }
+ReactionAddedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.added", aggregate_type = "MessageReactions" }
+ReactionAdditionObservedIntegrationEvent = { source_context = "Collector", event_type = "reaction.added", aggregate_type = "DiscordObservation" }
+ReactionClearObservedIntegrationEvent = { source_context = "Collector", event_type = "reaction.cleared", aggregate_type = "DiscordObservation" }
+ReactionRemovalObservedIntegrationEvent = { source_context = "Collector", event_type = "reaction.removed", aggregate_type = "DiscordObservation" }
+ReactionRemovedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.removed", aggregate_type = "MessageReactions" }
+ReactionSnapshotObservedIntegrationEvent = { source_context = "Collector", event_type = "reaction.snapshot", aggregate_type = "DiscordObservation" }
+ReactionStateSnapshotRecordedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.snapshot_recorded", aggregate_type = "MessageReactions" }
+ReactionsClearedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.reaction.cleared", aggregate_type = "MessageReactions" }
+StageDeletionObservedIntegrationEvent = { source_context = "Collector", event_type = "stage.deleted", aggregate_type = "DiscordObservation" }
+StageInstanceDiscoveredIntegrationEvent = { source_context = "Analytics", event_type = "analytics.stage.instance_discovered", aggregate_type = "StageInstance" }
+StageInstanceEndedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.stage.instance_ended", aggregate_type = "StageInstance" }
+StageInstanceObservedIntegrationEvent = { source_context = "Collector", event_type = "stage.instance_observed", aggregate_type = "DiscordObservation" }
+StageInstanceStartedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.stage.instance_started", aggregate_type = "StageInstance" }
+StageTopicChangedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.stage.topic_changed", aggregate_type = "StageInstance" }
+StageUpdateObservedIntegrationEvent = { source_context = "Collector", event_type = "stage.updated", aggregate_type = "DiscordObservation" }
+VoiceChannelJoinedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.channel_joined", aggregate_type = "MemberVoicePresence" }
+VoiceChannelLeftIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.channel_left", aggregate_type = "MemberVoicePresence" }
+VoiceChannelMovedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.channel_moved", aggregate_type = "MemberVoicePresence" }
+VoiceChannelObservationInterruptedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.channel_observation_interrupted", aggregate_type = "MemberVoicePresence" }
+VoiceFlagsChangedIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.flags_changed", aggregate_type = "MemberVoicePresence" }
+VoiceObservationInterruptedIntegrationEvent = { source_context = "Collector", event_type = "voice.observation_interrupted", aggregate_type = "DiscordObservation" }
+VoicePresenceDiscoveredIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.presence_discovered", aggregate_type = "MemberVoicePresence" }
+VoicePresenceReconciledIntegrationEvent = { source_context = "Analytics", event_type = "analytics.voice.presence_reconciled", aggregate_type = "MemberVoicePresence" }
+VoiceStateObservedIntegrationEvent = { source_context = "Collector", event_type = "voice.state_observed", aggregate_type = "DiscordObservation" }
+
+[topics."discord.collector.messages.v1"]
+key_fields = ["guild_id", "channel_id"]
+events = [
+    "EmojiReactionClearObservedIntegrationEvent",
+    "MessageDeletionObservedIntegrationEvent",
+    "MessageObservedIntegrationEvent",
+    "MessageUpdateObservedIntegrationEvent",
+    "MessagesBulkDeletionObservedIntegrationEvent",
+    "ReactionAdditionObservedIntegrationEvent",
+    "ReactionClearObservedIntegrationEvent",
+    "ReactionRemovalObservedIntegrationEvent",
+    "ReactionSnapshotObservedIntegrationEvent",
+]
+
+[topics."discord.collector.voice.v1"]
+key_fields = ["guild_id", "user_id"]
+events = [
+    "VoiceObservationInterruptedIntegrationEvent",
+    "VoiceStateObservedIntegrationEvent",
+]
+
+[topics."discord.collector.stage.v1"]
+key_fields = ["guild_id", "stage_instance_id"]
+events = [
+    "StageDeletionObservedIntegrationEvent",
+    "StageInstanceObservedIntegrationEvent",
+    "StageUpdateObservedIntegrationEvent",
+]
+
+[topics."discord.collector.media.v1"]
+key_fields = ["capture_id"]
+events = [
+    "MediaStagedIntegrationEvent",
+]
+
+[topics."discord.collector.directory.v1"]
+key_fields = ["guild_id"]
+events = [
+    "GuildDirectorySyncObservedIntegrationEvent",
+    "GuildMemberAuditObservedIntegrationEvent",
+    "GuildMemberObservedIntegrationEvent",
+    "GuildRoleObservedIntegrationEvent",
+]
+
+[topics."discord.collector.coverage.v1"]
+key_fields = ["guild_id"]
+events = [
+    "CollectionCoverageChangedIntegrationEvent",
+]
+
+[topics."discord.guilddirectory.channels.v1"]
+key_fields = ["guild_id", "channel_id"]
+events = [
+    "GuildChannelDeletedIntegrationEvent",
+    "GuildChannelSnapshotIntegrationEvent",
+]
+
+[topics."discord.guilddirectory.profiles.v1"]
+key_fields = ["user_id"]
+events = [
+    "DiscordProfileSnapshotIntegrationEvent",
+]
+
+[topics."discord.guilddirectory.members.v1"]
+key_fields = ["guild_id"]
+events = [
+    "GuildHistoryCoverageChangedIntegrationEvent",
+    "GuildMemberRoleRecordedIntegrationEvent",
+    "GuildMemberSnapshotIntegrationEvent",
+    "GuildMemberSyncCompletedIntegrationEvent",
+    "GuildMemberSyncFailedIntegrationEvent",
+    "GuildMemberSyncStartedIntegrationEvent",
+    "GuildMembershipEndedIntegrationEvent",
+    "GuildMembershipRecordedIntegrationEvent",
+]
+
+[topics."discord.guilddirectory.roles.v1"]
+key_fields = ["guild_id", "role_id"]
+events = [
+    "GuildRoleDeletedIntegrationEvent",
+    "GuildRoleSnapshotIntegrationEvent",
+]
+
+[topics."discord.analytics.media.v1"]
+key_fields = ["capture_id"]
+events = [
+    "MediaStoredIntegrationEvent",
+]
+
+[topics."discord.analytics.activity.v1"]
+key_fields = ["aggregate_type", "aggregate_id"]
+events = [
+    "EmojiReactionsClearedIntegrationEvent",
+    "MessageCreatedIntegrationEvent",
+    "MessageDeletedIntegrationEvent",
+    "MessageDiscoveredInHistoryIntegrationEvent",
+    "MessageEditedIntegrationEvent",
+    "MessageReactionClosedIntegrationEvent",
+    "ReactionAddedIntegrationEvent",
+    "ReactionRemovedIntegrationEvent",
+    "ReactionStateSnapshotRecordedIntegrationEvent",
+    "ReactionsClearedIntegrationEvent",
+    "StageInstanceDiscoveredIntegrationEvent",
+    "StageInstanceEndedIntegrationEvent",
+    "StageInstanceStartedIntegrationEvent",
+    "StageTopicChangedIntegrationEvent",
+    "VoiceChannelJoinedIntegrationEvent",
+    "VoiceChannelLeftIntegrationEvent",
+    "VoiceChannelMovedIntegrationEvent",
+    "VoiceChannelObservationInterruptedIntegrationEvent",
+    "VoiceFlagsChangedIntegrationEvent",
+    "VoicePresenceDiscoveredIntegrationEvent",
+    "VoicePresenceReconciledIntegrationEvent",
+]
+
+[topics."discord.core.events.v1"]
+key_fields = ["aggregate_id"]
+events = [
+    "EventDeletedIntegrationEvent",
+]

@@ -76,6 +76,9 @@ feature *targets:
 unit:
     uv run --locked pytest tests/unit
 
+contract:
+    uv run --locked pytest tests/contract
+
 integration:
     uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 

@@ -22,6 +22,23 @@ max_attempts = 4
 initial_delay_ms = 25
 max_delay_ms = 200
 
+[kafka]
+metadata_refresh_ms = 10000
+metadata_timeout_ms = 10000
+group_id = "discord-guild-directory-v1"
+idle_interval_ms = 500
+error_interval_ms = 1000
+bootstrap_servers = ["127.0.0.1:9092"]
+client_id = "discord-guild"
+partitioner = "consistent_random"
+enable_idempotence = true
+acks = "all"
+security_protocol = "PLAINTEXT"
+
+[schema_registry]
+url = "http://127.0.0.1:8081"
+auto_register = false
+
 [scheduler]
 interval_seconds = 10
 
