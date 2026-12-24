@@ -3,6 +3,10 @@ from dishka import Provider, Scope, provide
 from src.bootstrap.config import Config
 from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
+from src.infra.adapters.message_broker.settings import (
+    KafkaSettings,
+    SchemaRegistrySettings,
+)
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
@@ -34,6 +38,20 @@ class ConfigProvider(Provider):
             raise ConfigError("Missing configuration section cockroach")
 
         return config.cockroach
+
+    @provide(scope=Scope.APP)
+    def kafka(self, config: Config) -> KafkaSettings:
+        if config.kafka is None:
+            raise ConfigError("Missing configuration section kafka")
+
+        return config.kafka
+
+    @provide(scope=Scope.APP)
+    def schema_registry(self, config: Config) -> SchemaRegistrySettings:
+        if config.schema_registry is None:
+            raise ConfigError("Missing configuration section schema_registry")
+
+        return config.schema_registry
 
     @provide(scope=Scope.APP)
     def taskiq(self, config: Config) -> TaskiqKafkaSettings:

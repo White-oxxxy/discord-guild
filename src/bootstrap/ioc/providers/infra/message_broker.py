@@ -1,0 +1,112 @@
+from collections.abc import AsyncIterator
+
+from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
+from dishka import Provider, Scope, provide
+from faststream.confluent import KafkaBroker
+
+from src.infra.adapters.inbox_outbox.processors.outbox import OutboxProcessor
+from src.infra.adapters.message_broker.adapter import FastStreamKafkaAdapter
+from src.infra.adapters.message_broker.assignment import KafkaAssignment
+from src.infra.adapters.message_broker.consumer import CollectorConsumer
+from src.infra.adapters.message_broker.factory import (
+    KafkaAdminFactory,
+    KafkaBrokerFactory,
+    SchemaRegistryClientFactory,
+)
+from src.infra.adapters.message_broker.headers import CollectorHeadersValidator
+from src.infra.adapters.message_broker.port import MessageBroker
+from src.infra.adapters.message_broker.producer import GuildKafkaProducer
+from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
+from src.infra.adapters.message_broker.record_decoder import CollectorRecordDecoder
+from src.infra.adapters.message_broker.routing import KafkaEventRouter
+from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
+from src.infra.adapters.message_broker.settings import (
+    KafkaSettings,
+    SchemaRegistrySettings,
+)
+from src.infra.adapters.message_broker.topology import (
+    KafkaMetadataAdapter,
+    KafkaRoutes,
+    KafkaRoutesFactory,
+)
+from src.infra.exception import ConfigError
+
+
+class MessageBrokerProvider(Provider):
+    def __init__(self, *, outgoing: bool) -> None:
+        super().__init__()
+        self._outgoing = outgoing
+
+    routes_factory = provide(KafkaRoutesFactory, scope=Scope.APP)
+    admin_factory = provide(KafkaAdminFactory, scope=Scope.APP)
+    metadata = provide(KafkaMetadataAdapter, scope=Scope.APP)
+
+    @provide(scope=Scope.APP)
+    async def routes(
+        self,
+        factory: KafkaRoutesFactory,
+        metadata: KafkaMetadataAdapter,
+    ) -> KafkaRoutes:
+        routes = factory.create(outgoing=self._outgoing)
+        await routes.verify(metadata)
+
+        return routes
+
+    router = provide(KafkaEventRouter, scope=Scope.APP)
+    kafka_factory = provide(KafkaBrokerFactory, scope=Scope.APP)
+    registry_factory = provide(SchemaRegistryClientFactory, scope=Scope.APP)
+
+    @provide(scope=Scope.APP)
+    async def kafka(
+        self, factory: KafkaBrokerFactory, settings: KafkaSettings
+    ) -> AsyncIterator[KafkaBroker]:
+        broker = factory.create(outgoing=self._outgoing)
+        producer = None
+
+        if self._outgoing and settings.topology is not None:
+            producer = GuildKafkaProducer(cluster_id=settings.topology.cluster_id)
+            broker.config.broker_config.producer = producer
+
+        try:
+            await broker.connect()
+            if producer is not None:
+                await producer.verify_connection(settings.metadata_timeout_ms)
+
+            yield broker
+        finally:
+            await broker.stop()
+
+    @provide(scope=Scope.APP)
+    async def schema_registry(
+        self, factory: SchemaRegistryClientFactory
+    ) -> AsyncIterator[AsyncSchemaRegistryClient]:
+        async with factory.create() as client:
+            yield client
+
+    @provide(scope=Scope.APP)
+    def codec(
+        self, client: AsyncSchemaRegistryClient, settings: SchemaRegistrySettings
+    ) -> SchemaRegistryCodec:
+        return SchemaRegistryCodec(client, auto_register=settings.auto_register)
+
+
+class ConsumerProvider(Provider):
+    assignment = provide(KafkaAssignment, scope=Scope.APP)
+    headers = provide(CollectorHeadersValidator, scope=Scope.APP)
+    decoder = provide(CollectorRecordDecoder, scope=Scope.APP)
+    record_codec = provide(KafkaRecordCodec, scope=Scope.APP)
+    consumer = provide(CollectorConsumer, scope=Scope.REQUEST)
+
+
+class OutboxProvider(Provider):
+    outbox = provide(OutboxProcessor, scope=Scope.REQUEST)
+
+    @provide(scope=Scope.APP)
+    def message_broker(
+        self, routes: KafkaRoutes, codec: SchemaRegistryCodec, broker: KafkaBroker
+    ) -> MessageBroker:
+        producer = broker.config.broker_config.producer
+        if not isinstance(producer, GuildKafkaProducer):
+            raise ConfigError("Missing Guild Outbox producer")
+
+        return FastStreamKafkaAdapter(broker, routes, producer, codec)

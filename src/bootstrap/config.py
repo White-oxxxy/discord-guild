@@ -4,6 +4,10 @@ from typing import Literal
 
 from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
+from src.infra.adapters.message_broker.settings import (
+    KafkaSettings,
+    SchemaRegistrySettings,
+)
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
@@ -13,10 +17,15 @@ from src.infra.adapters.taskiq.settings import (
 )
 from src.infra.config_loader import load_config
 from src.infra.db.settings import CockroachSettings
+from src.infra.exception import ConfigError
 
-type Process = Literal["commands", "scheduler", "worker", "exporter"]
+type Process = Literal[
+    "commands", "consumer", "outbox", "scheduler", "worker", "exporter"
+]
 
 _SECTIONS: dict[Process, tuple[str, ...]] = {
+    "consumer": ("logging", "cockroach", "kafka", "schema_registry"),
+    "outbox": ("logging", "cockroach", "kafka", "schema_registry"),
     "commands": ("logging", "cockroach", "taskiq", "sender", "inbox"),
     "exporter": ("logging", "cockroach", "exporter"),
     "scheduler": ("logging", "taskiq", "scheduler"),
@@ -32,6 +41,8 @@ _SECTIONS: dict[Process, tuple[str, ...]] = {
 class Config:
     logging: LoggingConfig = field(default_factory=LoggingConfig)
     cockroach: CockroachSettings | None = None
+    kafka: KafkaSettings | None = None
+    schema_registry: SchemaRegistrySettings | None = None
     taskiq: TaskiqKafkaSettings | None = None
     inbox: InboxSettings | None = None
     sender: SignalSenderSettings | None = None
@@ -42,4 +53,16 @@ class Config:
 
 
 def load_process_config(process: Process, path: str | Path | None = None) -> Config:
-    return load_config(Config, _SECTIONS[process], path)
+    config = load_config(Config, _SECTIONS[process], path)
+
+    if config.kafka and config.kafka.security_protocol == "SASL_SSL":
+        registry = config.schema_registry
+
+        if not registry or not (
+            registry.ssl_certificate_location or registry.basic_auth_user_info
+        ):
+            raise ConfigError(
+                "Secure Kafka requires authenticated HTTPS Schema Registry"
+            )
+
+    return config

@@ -15,6 +15,11 @@ from src.bootstrap.ioc.providers.infra.inbox_outbox import (
     InboxOutboxProvider,
     QueueStorageProvider,
 )
+from src.bootstrap.ioc.providers.infra.message_broker import (
+    ConsumerProvider,
+    MessageBrokerProvider,
+    OutboxProvider,
+)
 from src.bootstrap.ioc.providers.infra.metrics import MetricsProvider
 from src.bootstrap.ioc.providers.infra.readers import ReadersProvider
 from src.bootstrap.ioc.providers.infra.sender import SignalSenderProvider
@@ -35,6 +40,19 @@ def create_container(
             raise ConfigError("Specify either config or process")
 
         config = load_process_config(process)
+
+    if process in ("consumer", "outbox"):
+        return make_async_container(
+            ConfigProvider(config),
+            DatabaseProvider(),
+            ConvertorsProvider(),
+            DatabaseConvertorsProvider(),
+            TransactionalManagerProvider(),
+            QueueStorageProvider(),
+            MessageBrokerProvider(outgoing=process == "outbox"),
+            ConsumerProvider() if process == "consumer" else OutboxProvider(),
+            *overrides,
+        )
 
     if process == "exporter":
         return make_async_container(
