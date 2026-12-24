@@ -230,8 +230,8 @@ class InboxProcessor:
         )
         blocked = selector.blocked
 
-        async with self._transaction(direct=direct):
-            if direct:
+        if direct:
+            async with self._transaction(direct=True):
                 first = await self._inbox.try_first(subscription=self.subscription)
 
                 if first is None:
@@ -240,8 +240,10 @@ class InboxProcessor:
                 if not isinstance(first, InboxCandidate):
                     return await self._process_event(first)
 
-                blocked = first
+            blocked = first
+            selector.blocked = blocked
 
+        async with self._transaction():
             page = await selector.read(self._reader, blocked)
 
         selector.blocked = None

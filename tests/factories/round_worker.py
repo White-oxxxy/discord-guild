@@ -4,10 +4,12 @@ import logging
 import os
 import signal
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from time import monotonic
+from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
@@ -49,6 +51,7 @@ from tests.factories.command_sql import (
     current,
     statement_key,
 )
+from tests.factories.inbox_search import combined_search
 
 
 async def run(rounds: int) -> None:
@@ -66,7 +69,27 @@ async def run(rounds: int) -> None:
     phase = ContextVar("phase", default="claim")
     delivery = ContextVar[UUID | None]("delivery", default=None)
 
+    compare_search = os.getenv("GUILD_COMPARE_SEARCH") == "1"
+    counts = ContextVar[Counter[str] | None]("counts", default=None)
+
+    def cursor(
+        connection: Connection,
+        cursor: Any,
+        statement: str,
+        parameters: Any,
+        context: Any,
+        executemany: bool,
+    ) -> None:
+        sample = counts.get()
+        if sample is not None:
+            sample["calls"] += 1
+            if "DISTINCT ON" in statement and "inbox_deliveries" in statement:
+                sample["pages"] += 1
+
     def begin(connection: Connection) -> None:
+        sample = counts.get()
+        if sample is not None:
+            sample["transactions"] += 1
         phase.set("claim")
 
     def commit(connection: Connection) -> None:
@@ -74,11 +97,15 @@ async def run(rounds: int) -> None:
 
     @contextmanager
     def transaction_phases() -> Iterator[None]:
+        if compare_search:
+            sql_event.listen(Engine, "before_cursor_execute", cursor)
         sql_event.listen(Engine, "begin", begin)
         sql_event.listen(Engine, "commit", commit)
         try:
             yield
         finally:
+            if compare_search:
+                sql_event.remove(Engine, "before_cursor_execute", cursor)
             sql_event.remove(Engine, "commit", commit)
             sql_event.remove(Engine, "begin", begin)
 
@@ -207,6 +234,9 @@ async def run(rounds: int) -> None:
             print("pause", sub, last_empty.get(), start, flush=True)
             last_empty.set(0.0)
 
+        if compare_search:
+            counts.set(Counter())
+
         try:
             status = await poll(handler, delay_ms=delay_ms)
         except Exception as error:
@@ -220,8 +250,22 @@ async def run(rounds: int) -> None:
                 flush=True,
             )
             raise
+        finally:
+            end = monotonic()
+            if compare_search:
+                sample = counts.get()
+                assert sample is not None
+                counts.set(None)
+                print(
+                    "search",
+                    sub,
+                    end,
+                    sample["transactions"],
+                    sample["calls"],
+                    sample["pages"],
+                    flush=True,
+                )
 
-        end = monotonic()
         peak = max(peak, len(processor.selector.buffer._heads))
         if status == MessageStatus.PROCESSED:
             identity, entered = selected.get()
@@ -297,6 +341,9 @@ async def run(rounds: int) -> None:
         return await handler._save(observation_id, member)
 
     with (
+        patch.object(InboxProcessor, "_search", combined_search)
+        if "combined-search" in sys.argv
+        else nullcontext(),
         patch.object(ObserveGuildMemberCommandHandler, "_save_changes", separate_saves)
         if "separate-saves" in sys.argv
         else nullcontext(),

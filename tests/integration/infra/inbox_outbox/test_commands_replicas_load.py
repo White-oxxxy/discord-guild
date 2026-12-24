@@ -279,6 +279,7 @@ async def test_replicas(
     if concurrent:
         profiles = [(3, 2)] * len(comparison)
 
+    compare_search = diagnose and os.getenv("GUILD_COMPARE_SEARCH") == "1"
     scaling = diagnose and os.getenv("GUILD_EVIDENCE_SCALING") == "1"
     nodes: list[Path] = []
     schedule = [(1, False), (1, True), (2, True), (2, False), (3, False), (3, True)]
@@ -286,6 +287,10 @@ async def test_replicas(
 
     if scaling:
         profiles = [(count, 2) for count, _ in schedule]
+    if compare_search:
+        profiles = [(2, 2)] * len(comparison)
+
+    if scaling or compare_search:
         nodes = [
             process_group(pid, Path("/proc"), Path("/sys/fs/cgroup"))
             for pid in node_pids(sql_cluster.project).values()
@@ -298,9 +303,10 @@ async def test_replicas(
         if (sql or concurrent) and not scaling:
             rate, deferred = comparison[series]
             locked = False
+        split = compare_search and deferred
         batch = compare and deferred
         fast_open = compare_open and deferred
-        shared_profiles = concurrent and (not diagnose or deferred)
+        shared_profiles = concurrent and (compare_search or not diagnose or deferred)
         save_batch = compare_save and deferred and not diagnose
         if compare or compare_open or compare_save:
             deferred = False
@@ -372,6 +378,9 @@ async def test_replicas(
                             "separate-saves"
                             if compare_save and not save_batch
                             else "save-batch",
+                            "combined-search"
+                            if compare_search and not split
+                            else "split-search",
                             stdout=log,
                         )
                     )
@@ -511,14 +520,14 @@ async def test_replicas(
                 points.append(memory(workers))
 
             load_end = monotonic()
-            if deferred or scaling:
+            if deferred or scaling or compare_search:
                 await drained(migration_engine, workers, commands_only=True)
             commands_done = database_usage(nodes)
             if deferred:
                 for worker in workers:
                     worker.send_signal(signal.SIGUSR2)
             await drained(migration_engine, workers)
-            if scaling:
+            if scaling or compare_search:
                 usage = [initial, commands_done, database_usage(nodes)]
                 print(
                     f"phase=scale series={series} replicas={replicas} deferred={int(deferred)} usage={json.dumps(usage)}",
@@ -614,6 +623,8 @@ async def test_replicas(
                 variant = f"outbox series={series} batch={int(batch)}"
                 if compare_open:
                     variant = f"open series={series} fast={int(fast_open)}"
+                elif compare_search:
+                    variant = f"search series={series} split={int(split)}"
                 elif diagnose:
                     variant = f"conflicts series={series} shared={int(shared_profiles)}"
                 elif compare_save:

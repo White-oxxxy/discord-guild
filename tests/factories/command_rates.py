@@ -1,4 +1,5 @@
 import json
+from collections import Counter
 from pathlib import Path
 from uuid import UUID
 
@@ -19,9 +20,18 @@ def report_rates(
     empty = []
     conflicts = {"command": 0, "evidence": 0}
     failures = []
+    searches = {name: Counter[str]() for name in conflicts}
     lines = (line for path in paths for line in path.read_text().splitlines())
     for line in lines:
         parts = line.split()
+        if parts and parts[0] == "search" and float(parts[2]) >= origin:
+            _, sub, _, transactions, calls, pages = parts
+            searches[sub].update(
+                polls=1,
+                transactions=int(transactions),
+                calls=int(calls),
+                pages=int(pages),
+            )
         if parts and parts[0] == "conflict" and float(parts[2]) >= origin:
             conflicts[parts[1]] += 1
             if len(parts) == 7:
@@ -77,6 +87,7 @@ def report_rates(
         "rate": rate,
         "conflicts": conflicts,
         "failures": failures,
+        "searches": searches,
         "elapsed": max(records["command", key][1] for key in commits) - origin,
         "locked": locked,
         "lag": [

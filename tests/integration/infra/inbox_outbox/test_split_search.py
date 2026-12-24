@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import func, update
+from sqlalchemy import func, text, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
@@ -21,7 +21,6 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.db.models.inbox import InboxDeliveryModel
-from tests.factories.inbox_search import SplitSearchProcessor
 from tests.factories.observations import member_update
 from tests.ioc.database import engine_provider
 
@@ -58,14 +57,7 @@ async def test_split_search_rechecks_head_after_late_insert(
     async def handle(event: BaseIntegrationEvent) -> None:
         observed.append(event)
 
-    processor = SplitSearchProcessor(
-        inbox,
-        base._transactional_manager,
-        handle,
-        base._reader,
-        selector=base.selector,
-        subscription=COMMAND,
-    )
+    processor = replace(base, _handle=handle)
     transaction = processor._transaction
     steps: list[str] = []
 
@@ -74,6 +66,8 @@ async def test_split_search_rechecks_head_after_late_insert(
         *, position: CandidatePosition | None = None, direct: bool = False
     ) -> AsyncIterator[None]:
         async with transaction(position=position, direct=direct):
+            isolation = await session.scalar(text("SHOW transaction_isolation"))
+            assert str(isolation).lower() == "serializable"
             yield
 
         assert not session.in_transaction()
@@ -114,3 +108,9 @@ async def test_split_search_rechecks_head_after_late_insert(
 
     assert steps == ["first"]
     assert observed == [earlier, later, blocked]
+
+    steps.clear()
+    with patch.object(processor, "_transaction", interleave):
+        assert await processor.process_next() is None
+
+    assert steps == ["first"]
