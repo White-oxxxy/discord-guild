@@ -3,6 +3,7 @@ from builtins import anext
 from pathlib import Path
 from unittest.mock import patch
 
+import certifi
 import pytest
 from taskiq import BrokerMessage
 
@@ -21,11 +22,18 @@ from src.infra.exception import ConfigError
 @pytest.mark.parametrize("filename", ["config.toml", "docker.toml"])
 @pytest.mark.parametrize("worker", [False, True])
 async def test_taskiq_kafka_clients(
-    filename: str, worker: bool, monkeypatch: pytest.MonkeyPatch
+    filename: str, worker: bool, monkeypatch: pytest.MonkeyPatch, config_path: Path
 ) -> None:
     monkeypatch.setenv("KAFKA_SASL_USERNAME", "guild")
     monkeypatch.setenv("KAFKA_SASL_PASSWORD", "test-password")
-    settings = load_config(TaskiqKafkaSettings, "taskiq", Path("config") / filename)
+    template = (Path("config") / filename).read_text()
+    config_path.write_text(
+        template.replace(
+            'security_protocol = "PLAINTEXT"',
+            f'security_protocol = "SASL_SSL"\nsasl_mechanism = "SCRAM-SHA-512"\nssl_ca_location = "{certifi.where()}"',
+        )
+    )
+    settings = load_config(TaskiqKafkaSettings, "taskiq", config_path)
 
     assert "test-password" not in repr(settings)
 
@@ -84,6 +92,7 @@ async def test_taskiq_kafka_clients(
     for options in (admin.call_args.kwargs, client.call_args.kwargs):
         assert options["client_id"] == settings.client_id
         assert options["security_protocol"] == "SASL_SSL"
+        assert options["sasl_mechanism"] == "SCRAM-SHA-512"
         assert options["ssl_context"].check_hostname
         assert options["sasl_plain_username"] == "guild"
         assert options["sasl_plain_password"] == "test-password"

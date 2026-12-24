@@ -33,6 +33,7 @@ def test_signal_sender_config(tmp_path: Path, interval: int, timeout: int) -> No
 @pytest.fixture
 def kafka_settings() -> TaskiqKafkaSettings:
     return TaskiqKafkaSettings(
+        security_protocol="PLAINTEXT",
         bootstrap_servers=("localhost:9092",),
         client_id="writer",
         group_id="test",

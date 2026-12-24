@@ -2,6 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
+import certifi
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -69,11 +70,14 @@ def test_process_config(process: Process, path: str, server: str) -> None:
 async def test_scheduler_without_database(
     config_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config_path.write_text("""
+    config_path.write_text(f"""
 [logging]
 [scheduler]
 interval_seconds = 15
 [taskiq]
+security_protocol = "SASL_SSL"
+sasl_mechanism = "SCRAM-SHA-512"
+ssl_ca_location = "{certifi.where()}"
 bootstrap_servers = ["localhost:9092"]
 client_id = "scheduler"
 group_id = "review"

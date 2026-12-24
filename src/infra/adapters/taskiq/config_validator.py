@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from src.infra.adapters.circuit_breaker.config_validator import (
     CircuitBreakerConfigValidator,
 )
+from src.infra.adapters.kafka.config_validator import KafkaSecurityConfigValidator
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
     SignalSenderSettings,
@@ -43,8 +44,7 @@ class TaskiqKafkaConfigValidator:
             ):
                 raise ConfigError("Invalid taskiq.bootstrap_servers")
 
-        if bool(settings.sasl_username) != bool(settings.sasl_password):
-            raise ConfigError("Set both KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD")
+        KafkaSecurityConfigValidator.validate(settings)
 
         if settings.auto_commit_interval_ms <= 0:
             raise ConfigError("Invalid taskiq.auto_commit_interval_ms")

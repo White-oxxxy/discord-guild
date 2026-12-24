@@ -71,6 +71,7 @@ port = 9108
 snapshot_timeout_seconds = 2.0
 
 [taskiq]
+security_protocol = "PLAINTEXT"
 bootstrap_servers = ["127.0.0.1:9092"]
 client_id = "discord-guild-taskiq"
 group_id = "discord-guild-taskiq-review-v1"

@@ -48,10 +48,15 @@ async def test_review_signals_commit_before_execution(
         messages = worker.listen()
 
         async with asyncio.timeout(30):
+            consumer = worker._consumer
+            assert consumer is not None
+
             for topic, task in zip(topics, tasks, strict=True):
+                partition = TopicPartition(topic, 0)
+                assert await consumer.position(partition) == 0
+
                 await task.kiq()
                 message = await anext(messages)
-                partition = TopicPartition(topic, 0)
 
                 while await offsets.committed(partition) != 1:
                     await asyncio.sleep(0.1)

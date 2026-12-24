@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
+from src.infra.adapters.kafka.settings import KafkaSecuritySettings
 
 
 @dataclass(
@@ -9,7 +10,7 @@ from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
     slots=True,
     kw_only=True,
 )
-class TaskiqKafkaSettings:
+class TaskiqKafkaSettings(KafkaSecuritySettings):
     bootstrap_servers: tuple[str, ...]
     client_id: str
     group_id: str
@@ -19,8 +20,6 @@ class TaskiqKafkaSettings:
     auto_commit_interval_ms: int = 5000
     acks: Literal["all", -1] = "all"
     enable_idempotence: bool = True
-    sasl_username: str | None = field(default=None, repr=False)
-    sasl_password: str | None = field(default=None, repr=False)
 
 
 @dataclass(
