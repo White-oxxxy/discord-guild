@@ -19,6 +19,7 @@ on:
           - load-commands-rounds
           - load-member-outbox
           - load-commands-outbox
+          - load-store-sql
           - load-commands-sql
           - load-commands-rates
           - load-commands-paced

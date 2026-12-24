@@ -167,6 +167,9 @@ load-member-outbox: _stand-host
 load-commands-outbox: _stand-host
     GUILD_COMPARE_OUTBOX=1 just load-commands-sql
 
+load-store-sql: _stand-host
+    GUILD_STORE_SQL=1 just load-commands-sql
+
 load-commands-sql: _stand-host
     GUILD_SQL_PHASES=1 just load-commands-rates
 

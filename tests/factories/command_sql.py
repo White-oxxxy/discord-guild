@@ -1,4 +1,6 @@
 import json
+import os
+import re
 from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
@@ -14,6 +16,7 @@ from sqlalchemy.engine import Engine
 from src.application.command.member.confirm_member_presence.handler import (
     ConfirmMemberPresenceHandler,
 )
+from src.application.command.observation import ObservationHandler
 from src.infra.adapters.event_bus import EventBusAdapter
 from src.infra.adapters.event_store.adapter import SQLAlchemyEventStoreAdapter
 from src.infra.adapters.event_store.sequences import EventSequences
@@ -27,9 +30,25 @@ from src.infra.projections.member_open_reconciliation import (
 from src.infra.projections.member_reconciliation import MemberReconciliationProjection
 from src.infra.projections.member_role import ActiveMemberRoleProjection
 
+STORE_SQL = os.getenv("GUILD_STORE_SQL") == "1"
+TABLE = re.compile(r'\b(?:FROM|INTO|UPDATE)\s+"?([a-z_][a-z_0-9]*)', re.I)
+
+
+def statement_key(statement: str) -> str:
+    operation = statement.lstrip().split(None, 1)[0].upper()
+    if operation not in {"INSERT", "SELECT", "UPDATE", "DELETE"}:
+        return "control"
+    table = TABLE.search(statement)
+    name = table[1] if table else "unknown"
+    if operation == "SELECT" and "EXISTS" in statement.upper():
+        operation = "EXISTS"
+    return f"{operation}.{name}"
+
 
 class CommandTrace:
     def __init__(self) -> None:
+        self.owner = "directory"
+        self.calls: list[tuple[str, float]] = []
         self.phase = "other"
         self.last = monotonic()
         self.samples = defaultdict[str, list[float]](lambda: [0.0, 0.0, 0.0])
@@ -42,6 +61,30 @@ class CommandTrace:
 
 
 current = ContextVar[CommandTrace | None]("command_trace", default=None)
+
+
+def aggregate_scope(method: str) -> Any:
+    original = getattr(ObservationHandler, method)
+
+    @wraps(original)
+    async def measured(*args: Any, **kwargs: Any) -> Any:
+        trace = current.get()
+        if trace is None:
+            return await original(*args, **kwargs)
+
+        previous = trace.owner
+        if method == "_load":
+            aggregate_type = args[2] if len(args) > 2 else kwargs["aggregate_type"]
+        else:
+            aggregate_type = type(args[2] if len(args) > 2 else kwargs["aggregate"])
+
+        trace.owner = aggregate_type.__name__
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            trace.owner = previous
+
+    return patch.object(ObservationHandler, method, measured)
 
 
 def instrument(owner: type, method: str, phase: str) -> Any:
@@ -77,7 +120,12 @@ def after(
     if trace is not None:
         sample = trace.samples[trace.phase]
         sample[1] += 1
-        sample[2] += (monotonic() - context.guild_started) * 1000
+        duration = (monotonic() - context.guild_started) * 1000
+        sample[2] += duration
+
+        if STORE_SQL:
+            label = f"{trace.owner}.{trace.phase}.{statement_key(statement)}"
+            trace.calls.append((label, round(duration, 4)))
 
 
 @contextmanager
@@ -115,6 +163,9 @@ def command_sql(enabled: bool) -> Iterator[None]:
         targets.append((projection, "apply", "projection"))
 
     with ExitStack() as stack:
+        if STORE_SQL:
+            stack.enter_context(aggregate_scope("_load"))
+            stack.enter_context(aggregate_scope("_save"))
         for owner, method, phase in targets:
             stack.enter_context(instrument(owner, method, phase))
         for name, listener in (
@@ -129,6 +180,29 @@ def command_sql(enabled: bool) -> Iterator[None]:
 def report_sql(
     lines: list[str], series: int, rate: int, deferred: bool, origin: float
 ) -> None:
+    if STORE_SQL:
+        queries: dict[str, dict[str, list[float]]] = {
+            "active": defaultdict(list),
+            "drained": defaultdict(list),
+        }
+        samples = 0
+        for line in lines:
+            if not line.startswith("store "):
+                continue
+            _, stamp, raw = line.split(maxsplit=2)
+            if float(stamp) < origin:
+                continue
+            samples += 1
+            period = "active" if float(stamp) <= origin + 24 else "drained"
+            for label, duration in json.loads(raw):
+                queries[period][label].append(duration)
+        assert samples == rate * 24
+        print(
+            f"phase=store series={series} ms="
+            + json.dumps(queries, separators=(",", ":")),
+            flush=True,
+        )
+
     active = []
     drained = []
     for line in lines:

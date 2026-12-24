@@ -27,7 +27,7 @@ from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
-from tests.factories.command_sql import CommandTrace, command_sql, current
+from tests.factories.command_sql import STORE_SQL, CommandTrace, command_sql, current
 
 
 async def run(rounds: int) -> None:
@@ -130,7 +130,18 @@ async def run(rounds: int) -> None:
         if status == MessageStatus.PROCESSED:
             identity, entered = selected.get()
             if sql and sub == "command":
-                samples = trace_result.get().samples
+                trace = trace_result.get()
+                samples = trace.samples
+                if STORE_SQL:
+                    assert len(trace.calls) == sum(
+                        values[1] for values in samples.values()
+                    )
+                    print(
+                        "store",
+                        end,
+                        json.dumps(trace.calls, separators=(",", ":")),
+                        flush=True,
+                    )
                 print(
                     "sql",
                     end,
