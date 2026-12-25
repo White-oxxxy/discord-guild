@@ -22,6 +22,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.factories.barrier_guard import prepare_progress
 from tests.factories.barrier_inbox import barrier_processor
+from tests.factories.depth_search import PageQuery
 from tests.factories.guarded_processor import register_barrier
 from tests.factories.observations import member_update
 from tests.factories.page_search import explain_page, page_search
@@ -30,7 +31,9 @@ from tests.ioc.database import engine_provider
 pytestmark = pytest.mark.migrated_queue
 
 
+@pytest.mark.parametrize("query", list(PageQuery))
 async def test_barrier_registered_after_empty_preflight(
+    query: PageQuery,
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
     member_observed: GuildMemberObservedIntegrationEvent,
@@ -56,7 +59,7 @@ async def test_barrier_registered_after_empty_preflight(
         joined_at=first.joined_at,
     )
 
-    with page_search("preflight"):
+    with page_search("preflight", query=query):
         async with session.begin():
             for item in (first, other):
                 await inbox.add(item, subscription=InboxSubscription.COMMAND)

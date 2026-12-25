@@ -43,6 +43,7 @@ on:
           - load-barrier-pages
           - load-page-search
           - load-position-layout
+          - load-depth-search
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

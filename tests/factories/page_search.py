@@ -17,7 +17,7 @@ from src.infra.adapters.inbox_outbox.candidate import (
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.db.models.quarantine import InboxProcessingBarrierModel
-from tests.factories.barrier_inbox import filtered_heads
+from tests.factories.depth_search import PageQuery, search_heads
 from tests.factories.guild_barrier import GuildBarrierProbe
 
 
@@ -26,7 +26,9 @@ def barrier_exists() -> Select:
 
 
 @contextmanager
-def page_search(policy: str, *, projected: bool = False) -> Iterator[None]:
+def page_search(
+    policy: str, *, projected: bool = False, query: PageQuery = PageQuery.IDS
+) -> Iterator[None]:
     original_heads = candidate_reader._heads
     original_read = SQLAlchemyInboxCandidateReader.read_page
     active: ContextVar[AsyncSession | None] = ContextVar(
@@ -40,10 +42,11 @@ def page_search(policy: str, *, projected: bool = False) -> Iterator[None]:
         if session is None:
             return original_heads(subscription, excluded)
 
-        return filtered_heads(
+        return search_heads(
             GuildBarrierProbe(session=session, projected=projected),
             subscription,
             excluded,
+            query,
         )
 
     async def read_page(
@@ -78,7 +81,10 @@ def page_search(policy: str, *, projected: bool = False) -> Iterator[None]:
 
 
 async def explain_page(
-    session: AsyncSession, reader: SQLAlchemyInboxCandidateReader
+    session: AsyncSession,
+    reader: SQLAlchemyInboxCandidateReader,
+    *,
+    trace: str | None = None,
 ) -> list[str]:
     queries: list[Select] = []
 
@@ -102,6 +108,9 @@ async def explain_page(
         )
         result = await conn.exec_driver_sql(f"EXPLAIN ANALYZE {sql}")
         lines = [line.strip() for line in result.scalars()]
+        if trace is not None and len(summaries) == len(queries) - 1:
+            print(f"\nplan-start {trace}", *lines, "plan-end", sep="\n", flush=True)
+
         summary = [
             line
             for line in lines

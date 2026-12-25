@@ -20,6 +20,10 @@ async def prepare_queue(engine: AsyncEngine, guilds: int, *, depth: int = 4) -> 
             WHERE status IN ('PENDING','PROCESSING')
         """)
 
+    await seed_queue(engine, guilds, depth=depth)
+
+
+async def seed_queue(engine: AsyncEngine, guilds: int, *, depth: int) -> None:
     async with engine.begin() as conn:
         await conn.execute(
             text("""
