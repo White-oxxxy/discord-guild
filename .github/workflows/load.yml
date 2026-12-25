@@ -40,6 +40,7 @@ on:
           - load-guild-barriers
           - load-barrier-guards
           - load-guarded-processor
+          - load-barrier-pages
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

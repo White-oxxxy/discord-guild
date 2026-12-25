@@ -189,3 +189,6 @@ load-barrier-guards: _stand-host
 
 load-guarded-processor: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_guarded_processor.py tests/integration/infra/inbox_outbox/test_guarded_processor_load.py
+
+load-barrier-pages: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_barrier_pages_load.py
