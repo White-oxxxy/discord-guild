@@ -26,7 +26,7 @@ def barrier_exists() -> Select:
 
 
 @contextmanager
-def page_search(policy: str) -> Iterator[None]:
+def page_search(policy: str, *, projected: bool = False) -> Iterator[None]:
     original_heads = candidate_reader._heads
     original_read = SQLAlchemyInboxCandidateReader.read_page
     active: ContextVar[AsyncSession | None] = ContextVar(
@@ -41,7 +41,9 @@ def page_search(policy: str) -> Iterator[None]:
             return original_heads(subscription, excluded)
 
         return filtered_heads(
-            GuildBarrierProbe(session=session), subscription, excluded
+            GuildBarrierProbe(session=session, projected=projected),
+            subscription,
+            excluded,
         )
 
     async def read_page(
@@ -115,6 +117,11 @@ async def explain_page(
                 )
             )
         ]
-        summaries.append(" ".join(summary) or str(lines[:12]))
+        indexes = sorted(
+            {line.split("table: ")[1].split()[0] for line in lines if "table: " in line}
+        )
+        summaries.append(
+            (" ".join(summary) or str(lines[:12])) + " indexes=" + ",".join(indexes)
+        )
 
     return summaries

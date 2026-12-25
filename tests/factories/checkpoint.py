@@ -2,7 +2,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
 from dishka import AsyncContainer
-from sqlalchemy import text
+from sqlalchemy import Table, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper
@@ -59,6 +59,7 @@ class CheckpointWriter:
     fenced: bool
     retries: int = 0
     bulk: bool = False
+    delivery_table: Table | None = None
 
     async def read(self, session: AsyncSession) -> Position:
         row = (
@@ -141,6 +142,7 @@ class CheckpointWriter:
                     if self.bulk and events:
                         adapter = BatchInbox(
                             session=session,
+                            delivery_table=self.delivery_table,
                             mapper=await scope.get(InboxEventMapper),
                             convertor=await scope.get(InboxMessageModelConvertor),
                         )

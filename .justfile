@@ -195,3 +195,6 @@ load-barrier-pages: _stand-host
 
 load-page-search: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_page_search_load.py
+
+load-position-layout: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_position_layout_load.py

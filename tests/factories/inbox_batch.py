@@ -2,7 +2,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from uuid import UUID
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import Table, and_, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,6 +38,7 @@ class BatchInbox:
     session: AsyncSession
     mapper: InboxEventMapper
     convertor: InboxMessageModelConvertor
+    delivery_table: Table | None = None
 
     async def add(self, events: Sequence[BaseIntegrationEvent]) -> None:
         assert 1 <= len(events) <= 50
@@ -64,11 +65,17 @@ class BatchInbox:
 
         await self._insert_messages(messages, events)
 
-        row = InboxDeliveryModel
+        table = (
+            self.delivery_table
+            if self.delivery_table is not None
+            else InboxDeliveryModel.metadata.tables[InboxDeliveryModel.__tablename__]
+        )
         await self.session.execute(
-            insert(row)
+            insert(table)
             .values(deliveries)
-            .on_conflict_do_nothing(index_elements=[row.subscription, row.event_id])
+            .on_conflict_do_nothing(
+                index_elements=[table.c.subscription, table.c.event_id]
+            )
         )
 
     def _delivery(
@@ -79,11 +86,16 @@ class BatchInbox:
 
         delivery = self.convertor.to_delivery(message)
 
-        return {
+        values = {
             column.name: getattr(delivery, column.name)
             for column in InboxDeliveryModel.__table__.columns
             if column.server_default is None
         }
+
+        if self.delivery_table is not None:
+            values["stream_position"] = message.payload.get("stream_position")
+
+        return values
 
     async def _insert_messages(
         self,

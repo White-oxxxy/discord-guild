@@ -1,4 +1,5 @@
 from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 import pytest
 from dishka import AsyncContainer
@@ -16,6 +17,14 @@ from tests.ioc.database import engine_provider
 
 @pytest.fixture
 async def checkpoint_app(
+    migration_engine: AsyncEngine,
+) -> AsyncIterator[AsyncContainer]:
+    async with checkpoint_container(migration_engine) as app:
+        yield app
+
+
+@asynccontextmanager
+async def checkpoint_container(
     migration_engine: AsyncEngine,
 ) -> AsyncIterator[AsyncContainer]:
     async with migration_engine.begin() as connection:
