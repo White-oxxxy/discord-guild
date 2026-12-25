@@ -5,7 +5,7 @@ from time import perf_counter
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
@@ -17,6 +17,7 @@ from src.infra.adapters.inbox_outbox.processors.inbox import (
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
+from src.infra.db.models.inbox import InboxDeliveryModel
 from tests.factories.barrier_guard import (
     Guard,
     StaleGuardError,
@@ -116,12 +117,27 @@ async def test_stale_guard_and_blocked_subscriptions(
 
     await register_barrier(queue_request)
 
+    assert processor.selector.blocked is not None
+    assert processor.selector.blocked.queue_key == "11"
+    assert await guarded_delivery(queue_request, processor) is None
+    assert processor.selector.blocked is None
+
     for target in (processor, evidence):
-        async with asyncio.timeout(5):
-            with pytest.raises(DeliveryBlockedError):
-                while True:
-                    assert await guarded_delivery(queue_request, target) is None
-                    await asyncio.sleep(0.01)
+        with pytest.raises(DeliveryBlockedError):
+            for _ in range(5):
+                assert await guarded_delivery(queue_request, target) is None
+                row = InboxDeliveryModel
+                pending = select(row.id).where(
+                    row.event_id == member_observed.event_id,
+                    row.subscription == target.subscription,
+                    row.status == MessageStatus.PENDING,
+                    row.next_attempt_at.is_(None),
+                )
+
+                async with session.begin():
+                    assert await session.scalar(pending) is not None
+
+                await asyncio.sleep(0.01)
 
     async with session.begin():
         assert (
