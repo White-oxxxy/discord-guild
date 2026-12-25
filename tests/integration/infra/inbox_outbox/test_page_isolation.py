@@ -31,20 +31,26 @@ from tests.factories.runner_probe import RunnerProbe
 pytestmark = pytest.mark.migrated_queue
 
 
-@pytest.mark.parametrize("mode", list(PageMode))
+@pytest.mark.parametrize(
+    "mode,candidate_key",
+    [(mode, False) for mode in PageMode] + [(PageMode.COMMITTED, True)],
+)
 @pytest.mark.parametrize("change", ["register", "release", "defer"])
 async def test_page_change(
     queue_request: AsyncContainer,
     migration_engine: AsyncEngine,
     member_observed: GuildMemberObservedIntegrationEvent,
     mode: PageMode,
+    candidate_key: bool,
     change: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await prepare_progress(migration_engine)
     session = await queue_request.get(AsyncSession)
     inbox = await queue_request.get(Inbox)
-    base = barrier_processor(await queue_request.get(InboxProcessor))
+    base = barrier_processor(
+        await queue_request.get(InboxProcessor), candidate_key=candidate_key
+    )
     processor = PageProcessor.from_processor(
         base, await page_sessions(queue_request, mode)
     )

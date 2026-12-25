@@ -43,6 +43,12 @@ class BarrierInboxAdapter(SQLAlchemyInboxAdapter):
         if guild is None:
             return await super()._claim_by_id(identity, subscription)
 
+        return await self._claim_guild(guild, subscription)
+
+    async def _claim_guild(
+        self, guild: str, subscription: InboxSubscription
+    ) -> BaseIntegrationEvent | None:
+        row = InboxDeliveryModel
         probe = GuildBarrierProbe(session=self._session)
         event_id = await probe.claim(guild, subscription)
         if event_id is None:
@@ -74,10 +80,26 @@ class BarrierInboxAdapter(SQLAlchemyInboxAdapter):
         await finish(self._session, Guard.LOCK, self._revisions, advance=False)
 
 
-def barrier_processor(processor: InboxProcessor) -> InboxProcessor:
+class CandidateKeyInboxAdapter(BarrierInboxAdapter):
+    @override
+    async def claim(self, candidate: InboxCandidate) -> BaseIntegrationEvent | None:
+        if (
+            candidate.source_context != "Collector"
+            or candidate.aggregate_type != "DiscordObservation"
+        ):
+            return await super().claim(candidate)
+
+        self.reset_selection()
+        return await self._claim_guild(candidate.queue_key, candidate.subscription)
+
+
+def barrier_processor(
+    processor: InboxProcessor, *, candidate_key: bool = False
+) -> InboxProcessor:
     inbox = processor._inbox
     assert isinstance(inbox, SQLAlchemyInboxAdapter)
-    guarded = BarrierInboxAdapter(
+    adapter = CandidateKeyInboxAdapter if candidate_key else BarrierInboxAdapter
+    guarded = adapter(
         inbox._session, inbox._model_message_convertor, inbox._events, inbox._reader
     )
     return replace(processor, _inbox=guarded)

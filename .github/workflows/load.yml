@@ -48,6 +48,7 @@ on:
           - load-runner-search
           - load-search-conflicts
           - load-page-isolation
+          - load-claim-contention
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

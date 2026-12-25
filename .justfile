@@ -213,3 +213,6 @@ load-search-conflicts: _stand-host
 
 load-page-isolation: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_page_isolation_load.py
+
+load-claim-contention: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_claim_contention_load.py
