@@ -1,4 +1,5 @@
 from collections import Counter
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from traceback import walk_tb
 
@@ -7,6 +8,8 @@ from sqlalchemy.exc import DBAPIError
 from src.infra.adapters.transactional_manager.exception import (
     TransactionalManagerCommitException,
 )
+
+page_path = ContextVar("page_path", default="outside_search")
 
 REASONS = (
     "ReadWithinUncertaintyIntervalError",

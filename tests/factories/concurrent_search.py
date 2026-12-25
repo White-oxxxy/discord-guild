@@ -254,7 +254,12 @@ async def compare_workers(
         causes = ",".join(
             f"{key}:{value}" for key, value in sorted(diagnostics.causes.items())
         )
+        assert diagnostics.attempts["select"] == (
+            diagnostics.attempts["after_first"] + diagnostics.attempts["page_only"]
+        )
         details = (
+            f" mode={probe.mode} direct_n={diagnostics.attempts['after_first']} "
+            f"page_n={diagnostics.attempts['page_only']}"
             f" writer={int(writer)} causes={causes or '-'} "
             f"exists_n={diagnostics.attempts['exists']} select_n={diagnostics.attempts['select']}"
             f" workers={probe.workers} accessible={int(accessible)} "

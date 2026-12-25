@@ -25,6 +25,7 @@ from src.infra.adapters.transactional_manager.exception import (
 from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from src.infra.config_loader import load_config
 from tests.factories.barrier_inbox import BarrierInboxAdapter, barrier_processor
+from tests.factories.page_isolation import PageMode, PageProcessor, page_sessions
 from tests.factories.retry_diagnostics import RetryDiagnostics
 
 
@@ -64,6 +65,7 @@ def conflict_stage(error: Exception) -> str:
 )
 class RunnerProbe:
     workers: int = 2
+    mode: PageMode = PageMode.SHARED
     diagnostics: RetryDiagnostics = field(default_factory=RetryDiagnostics)
     stages: Counter[str] = field(default_factory=Counter)
     recoveries: list[tuple[str, float]] = field(default_factory=list)
@@ -100,6 +102,10 @@ class RunnerProbe:
         claim = BarrierInboxAdapter._claim_by_id
         errors: list[Exception] = []
         stops = {f"worker{i}": asyncio.Event() for i in range(self.workers)}
+        sessions = {
+            name: await page_sessions(runners[i].app, self.mode)
+            for i, name in enumerate(stops)
+        }
         totals: Counter[str] = Counter()
         starts: dict[str, float] = {}
         failed: dict[str, list[float]] = {name: [] for name in stops}
@@ -142,7 +148,13 @@ class RunnerProbe:
                     barrier_processor(handler._processor), _handle=capture
                 )
                 result = await original(
-                    replace(handler, _processor=processor), delay_ms=delay_ms
+                    replace(
+                        handler,
+                        _processor=PageProcessor.from_processor(
+                            processor, sessions[name]
+                        ),
+                    ),
+                    delay_ms=delay_ms,
                 )
                 done = perf_counter()
                 if result is None or isinstance(result, CircuitBreakerSkipped):

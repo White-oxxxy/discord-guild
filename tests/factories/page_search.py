@@ -19,7 +19,7 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.db.models.quarantine import InboxProcessingBarrierModel
 from tests.factories.depth_search import PageQuery, search_heads
 from tests.factories.guild_barrier import GuildBarrierProbe
-from tests.factories.retry_diagnostics import RetryDiagnostics
+from tests.factories.retry_diagnostics import RetryDiagnostics, page_path
 
 
 def barrier_exists() -> Select:
@@ -74,6 +74,7 @@ def page_search(
 
         if diagnostics is not None:
             diagnostics.attempts["select"] += 1
+            diagnostics.attempts[page_path.get()] += 1
 
         token = active.set(self._session if filtered else None)
         try:
