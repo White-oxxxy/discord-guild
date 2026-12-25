@@ -41,6 +41,7 @@ on:
           - load-barrier-guards
           - load-guarded-processor
           - load-barrier-pages
+          - load-page-search
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

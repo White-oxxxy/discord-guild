@@ -1,0 +1,120 @@
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
+from unittest.mock import patch
+
+from sqlalchemy import Select, Subquery, event, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from src.infra.adapters.inbox_outbox.adapters import candidate_reader
+from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
+    SQLAlchemyInboxCandidateReader,
+)
+from src.infra.adapters.inbox_outbox.candidate import (
+    InboxCandidate,
+    InboxCandidateCursor,
+    InboxCandidatePage,
+)
+from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.db.models.quarantine import InboxProcessingBarrierModel
+from tests.factories.barrier_inbox import filtered_heads
+from tests.factories.guild_barrier import GuildBarrierProbe
+
+
+def barrier_exists() -> Select:
+    return select(select(InboxProcessingBarrierModel.id).exists())
+
+
+@contextmanager
+def page_search(policy: str) -> Iterator[None]:
+    original_heads = candidate_reader._heads
+    original_read = SQLAlchemyInboxCandidateReader.read_page
+    active: ContextVar[AsyncSession | None] = ContextVar(
+        "filtered_session", default=None
+    )
+
+    def heads(
+        subscription: InboxSubscription, excluded: Sequence[InboxCandidate]
+    ) -> Subquery:
+        session = active.get()
+        if session is None:
+            return original_heads(subscription, excluded)
+
+        return filtered_heads(
+            GuildBarrierProbe(session=session), subscription, excluded
+        )
+
+    async def read_page(
+        self: SQLAlchemyInboxCandidateReader,
+        *,
+        subscription: InboxSubscription,
+        blocked: InboxCandidate | None,
+        cursor: InboxCandidateCursor | None,
+        size: int,
+    ) -> InboxCandidatePage:
+        filtered = policy == "filter"
+        if policy == "preflight":
+            filtered = bool(await self._session.scalar(barrier_exists()))
+
+        token = active.set(self._session if filtered else None)
+        try:
+            return await original_read(
+                self,
+                subscription=subscription,
+                blocked=blocked,
+                cursor=cursor,
+                size=size,
+            )
+        finally:
+            active.reset(token)
+
+    with (
+        patch.object(candidate_reader, "_heads", heads),
+        patch.object(SQLAlchemyInboxCandidateReader, "read_page", read_page),
+    ):
+        yield
+
+
+async def explain_page(
+    session: AsyncSession, reader: SQLAlchemyInboxCandidateReader
+) -> list[str]:
+    queries: list[Select] = []
+
+    def capture(connection: object, statement: object, *args: object) -> None:
+        if isinstance(statement, Select):
+            queries.append(statement)
+
+    conn = await session.connection()
+    event.listen(conn.sync_connection, "before_execute", capture)
+    try:
+        await reader.read_page(
+            subscription=InboxSubscription.COMMAND, blocked=None, cursor=None, size=16
+        )
+    finally:
+        event.remove(conn.sync_connection, "before_execute", capture)
+
+    summaries: list[str] = []
+    for query in queries:
+        sql = query.compile(
+            dialect=conn.dialect, compile_kwargs={"literal_binds": True}
+        )
+        result = await conn.exec_driver_sql(f"EXPLAIN ANALYZE {sql}")
+        lines = [line.strip() for line in result.scalars()]
+        summary = [
+            line
+            for line in lines
+            if line.startswith(
+                (
+                    "KV rows read:",
+                    "rows decoded from KV:",
+                    "bytes read from KV:",
+                    "KV gRPC calls:",
+                    "KV bytes read:",
+                    "cumulative time spent in KV:",
+                    "execution time:",
+                )
+            )
+        ]
+        summaries.append(" ".join(summary) or str(lines[:12]))
+
+    return summaries

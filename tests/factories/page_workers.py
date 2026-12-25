@@ -68,7 +68,9 @@ async def page_workers(
 
 
 @asynccontextmanager
-async def race(runners: list[InboxRunner], policy: str) -> AsyncIterator[PageRace]:
+async def race(
+    runners: list[InboxRunner], policy: str, *, max_completed: int = 1
+) -> AsyncIterator[PageRace]:
     sample = PageRace()
     original = ResilientInboxProcessor.process_next
     errors: list[Exception] = []
@@ -98,7 +100,8 @@ async def race(runners: list[InboxRunner], policy: str) -> AsyncIterator[PageRac
 
             if result is MessageStatus.PROCESSED:
                 sample.completed += 1
-                sample.elapsed = perf_counter() - sample.started
+                if sample.completed == 1:
+                    sample.elapsed = perf_counter() - sample.started
                 sample.stop.set()
             else:
                 assert result is None
@@ -139,4 +142,4 @@ async def race(runners: list[InboxRunner], policy: str) -> AsyncIterator[PageRac
         if errors:
             raise errors[0]
 
-        assert sample.completed == 1
+        assert 1 <= sample.completed <= max_completed
