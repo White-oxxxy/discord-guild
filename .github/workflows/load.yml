@@ -37,6 +37,7 @@ on:
           - load-checkpoint
           - load-inbox-batch
           - load-batch-isolation
+          - load-guild-barriers
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
