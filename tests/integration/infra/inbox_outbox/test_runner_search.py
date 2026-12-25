@@ -58,7 +58,9 @@ async def test_runner_recovers_after_retry_limit(
 
 
 @pytest.mark.migrated_queue
-@pytest.mark.parametrize("workers", [1, 2])
+@pytest.mark.parametrize(
+    "workers,writer", [(1, False), (2, False), (1, True), (2, True)]
+)
 @pytest.mark.parametrize("query", [PageQuery.IDS, PageQuery.SEMI])
 async def test_runner_concurrent_claims(
     queue_request: AsyncContainer,
@@ -66,6 +68,7 @@ async def test_runner_concurrent_claims(
     member_observed: GuildMemberObservedIntegrationEvent,
     query: PageQuery,
     workers: int,
+    writer: bool,
 ) -> None:
     probe = RunnerProbe(workers=workers)
     await compare_workers(
@@ -74,9 +77,10 @@ async def test_runner_concurrent_claims(
         member_observed,
         query,
         groups=20,
-        depth=2,
+        depth=4,
         blocked=16,
         count=16,
+        writer=writer,
         probe=probe,
         accessible=True,
     )

@@ -25,6 +25,7 @@ from src.infra.adapters.transactional_manager.exception import (
 from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from src.infra.config_loader import load_config
 from tests.factories.barrier_inbox import BarrierInboxAdapter, barrier_processor
+from tests.factories.retry_diagnostics import RetryDiagnostics
 
 
 def conflict_stage(error: Exception) -> str:
@@ -34,8 +35,15 @@ def conflict_stage(error: Exception) -> str:
     stage = "other"
     for frame, _ in walk_tb(error.__traceback__):
         name = frame.f_code.co_name
+        if name == "check_barriers":
+            return "exists"
+        if name == "read_page" and frame.f_code.co_filename.endswith(
+            "candidate_reader.py"
+        ):
+            return "select"
+
         if name in {
-            "read_page",
+            "try_first",
             "_claim_by_id",
             "acquire",
             "_finish",
@@ -56,6 +64,7 @@ def conflict_stage(error: Exception) -> str:
 )
 class RunnerProbe:
     workers: int = 2
+    diagnostics: RetryDiagnostics = field(default_factory=RetryDiagnostics)
     stages: Counter[str] = field(default_factory=Counter)
     recoveries: list[tuple[str, float]] = field(default_factory=list)
     overlaps: int = 0
@@ -63,7 +72,10 @@ class RunnerProbe:
     collided: set[str] = field(default_factory=set)
 
     def conflict(self, worker: str, error: Exception) -> None:
-        self.stages[conflict_stage(error)] += 1
+        stage = conflict_stage(error)
+        self.stages[stage] += 1
+        self.diagnostics.record(stage, error)
+
         if worker in self.collided:
             self.overlaps += 1
 

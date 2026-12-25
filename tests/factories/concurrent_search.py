@@ -64,6 +64,7 @@ async def compare_workers(
     count: int,
     probe: RunnerProbe | None = None,
     accessible: bool = False,
+    writer: bool = True,
 ) -> None:
     await prepare_progress(engine)
     await add_barriers(engine, 1, blocked)
@@ -114,7 +115,8 @@ async def compare_workers(
     processed: set[UUID] = set()
     retries: Counter[str] = Counter()
     classify = retry.is_serialization_conflict
-    ready = asyncio.Barrier(3 if probe is None else probe.workers + 1)
+    workers = 2 if probe is None else probe.workers
+    ready = asyncio.Barrier(workers + int(writer))
     slots = asyncio.Semaphore(8)
 
     def conflict(error: Exception) -> bool:
@@ -191,12 +193,17 @@ async def compare_workers(
 
     async with page_workers(engine, session, "baseline") as runners:
         with (
-            page_search("preflight", query=query),
+            page_search(
+                "preflight",
+                query=query,
+                diagnostics=probe.diagnostics if probe else None,
+            ),
             patch.object(retry, "is_serialization_conflict", conflict),
         ):
             started = perf_counter()
             async with asyncio.timeout(180), asyncio.TaskGroup() as tasks:
-                tasks.create_task(write(), name="writer")
+                if writer:
+                    tasks.create_task(write(), name="writer")
                 if probe is None:
                     for i, runner in enumerate(runners):
                         tasks.create_task(consume(runner), name=f"worker{i}")
@@ -216,8 +223,9 @@ async def compare_workers(
             )
         ).all()
 
-    assert len(rows) == 2 * (initial + count)
-    assert len(processed) == len(writes) == count
+    assert len(writes) == (count if writer else 0)
+    assert len(rows) == 2 * (initial + len(writes))
+    assert len(processed) == count
     for identity, key, subscription, status in rows:
         if subscription == COMMAND and identity in processed:
             assert int(key) > blocked
@@ -238,16 +246,28 @@ async def compare_workers(
         progress = Counter(
             r.queue_key for r in rows if r.status == MessageStatus.PROCESSED
         )
+        diagnostics = probe.diagnostics
+        assert diagnostics.causes.total() == retries.total() - retries["writer"]
+        assert diagnostics.attempts["exists"] == (
+            diagnostics.attempts["select"] + probe.stages["exists"]
+        )
+        causes = ",".join(
+            f"{key}:{value}" for key, value in sorted(diagnostics.causes.items())
+        )
         details = (
+            f" writer={int(writer)} causes={causes or '-'} "
+            f"exists_n={diagnostics.attempts['exists']} select_n={diagnostics.attempts['select']}"
             f" workers={probe.workers} accessible={int(accessible)} "
             f"groups_served={len(progress)} stages={stages or '-'} "
             f"overlap={probe.overlaps} recovery_ms={pauses or '-'}"
         )
 
+    rate = "pairs_s" if writer else "processed_s"
+    write_times = latency("write", writes) if writer else "writes=0"
     print(
         f"\nphase=concurrent query={query} depth={depth} blocked={blocked} n={count} "
-        f"pairs_s={count / elapsed:.2f} {latency('claim', claims)} "
-        f"{latency('finish', commits)} {latency('write', writes)} "
+        f"{rate}={count / elapsed:.2f} {latency('claim', claims)} "
+        f"{latency('finish', commits)} {write_times} "
         f"exhausted={exhausted} worker_40001={retries.total() - retries['writer']} writer_40001={retries['writer']}{details}",
         flush=True,
     )

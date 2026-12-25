@@ -207,3 +207,6 @@ load-concurrent-search: _stand-host
 
 load-runner-search: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_runner_search_load.py
+
+load-search-conflicts: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_search_conflicts_load.py

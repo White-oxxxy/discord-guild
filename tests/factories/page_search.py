@@ -19,15 +19,24 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.db.models.quarantine import InboxProcessingBarrierModel
 from tests.factories.depth_search import PageQuery, search_heads
 from tests.factories.guild_barrier import GuildBarrierProbe
+from tests.factories.retry_diagnostics import RetryDiagnostics
 
 
 def barrier_exists() -> Select:
     return select(select(InboxProcessingBarrierModel.id).exists())
 
 
+async def check_barriers(session: AsyncSession) -> bool:
+    return bool(await session.scalar(barrier_exists()))
+
+
 @contextmanager
 def page_search(
-    policy: str, *, projected: bool = False, query: PageQuery = PageQuery.IDS
+    policy: str,
+    *,
+    projected: bool = False,
+    query: PageQuery = PageQuery.IDS,
+    diagnostics: RetryDiagnostics | None = None,
 ) -> Iterator[None]:
     original_heads = candidate_reader._heads
     original_read = SQLAlchemyInboxCandidateReader.read_page
@@ -59,7 +68,12 @@ def page_search(
     ) -> InboxCandidatePage:
         filtered = policy == "filter"
         if policy == "preflight":
-            filtered = bool(await self._session.scalar(barrier_exists()))
+            if diagnostics is not None:
+                diagnostics.attempts["exists"] += 1
+            filtered = await check_barriers(self._session)
+
+        if diagnostics is not None:
+            diagnostics.attempts["select"] += 1
 
         token = active.set(self._session if filtered else None)
         try:

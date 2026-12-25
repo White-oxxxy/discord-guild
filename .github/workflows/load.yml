@@ -46,6 +46,7 @@ on:
           - load-depth-search
           - load-concurrent-search
           - load-runner-search
+          - load-search-conflicts
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
