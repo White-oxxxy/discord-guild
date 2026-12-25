@@ -33,7 +33,7 @@ class GuildBarrierProbe:
     session: AsyncSession
     projected: bool = False
 
-    def _eligible(self, statement: Select, *, split: bool = True) -> Select:
+    def eligible(self, statement: Select, *, split: bool = True) -> Select:
         row = InboxDeliveryModel
         barrier = InboxProcessingBarrierModel
         refusal = KafkaQuarantineModel
@@ -96,7 +96,7 @@ class GuildBarrierProbe:
         )
 
         if filtered:
-            statement = self._eligible(
+            statement = self.eligible(
                 statement, split=strategy in (Search.SPLIT, Search.SPLIT_PREFLIGHT)
             )
 
@@ -128,7 +128,7 @@ class GuildBarrierProbe:
             row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
         )
         identity = await self.session.scalar(
-            self._eligible(head).order_by(row.event_created_at, row.id).limit(1)
+            self.eligible(head).order_by(row.event_created_at, row.id).limit(1)
         )
         if identity is None:
             return None
@@ -156,5 +156,5 @@ class GuildBarrierProbe:
             ~busy.exists(),
         )
         return await self.session.scalar(
-            self._eligible(claim).with_for_update(of=row, skip_locked=True)
+            self.eligible(claim).with_for_update(of=row, skip_locked=True)
         )

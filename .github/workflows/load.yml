@@ -39,6 +39,7 @@ on:
           - load-batch-isolation
           - load-guild-barriers
           - load-barrier-guards
+          - load-guarded-processor
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
