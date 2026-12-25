@@ -1,5 +1,6 @@
 import asyncio
 import os
+from collections import Counter
 from collections.abc import Iterator
 from itertools import product
 from time import perf_counter
@@ -10,6 +11,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from tests.factories.barrier_queue import add_barriers, plan_tables, prepare_queue
 from tests.factories.guild_barrier import GuildBarrierProbe, Search
 from tests.fixtures.sql_cluster import temporary_cluster
@@ -25,7 +27,8 @@ async def change_tail(engine: AsyncEngine, stop: asyncio.Event) -> int:
     writes = 0
 
     async with engine.connect() as conn:
-        while not stop.is_set():
+
+        async def change() -> None:
             async with conn.begin():
                 await conn.execute(
                     text("""
@@ -34,10 +37,30 @@ async def change_tail(engine: AsyncEngine, stop: asyncio.Event) -> int:
                     WHERE queue_key = '512' AND subscription = 'command'
                 """)
                 )
+
+        retry = TransactionRetry()
+
+        while not stop.is_set():
+            await retry.run(change)
             writes += 1
             await asyncio.sleep(0.025)
 
     return writes
+
+
+async def read_page(
+    probe: GuildBarrierProbe, strategy: Search, retry: TransactionRetry
+) -> tuple[list[str], int]:
+    attempts = 0
+
+    async def read() -> list[str]:
+        nonlocal attempts
+        attempts += 1
+        async with probe.session.begin():
+            return await probe.candidates(InboxSubscription.COMMAND, strategy)
+
+    result = await retry.run(read)
+    return result, attempts
 
 
 @pytest.mark.skipif(
@@ -52,6 +75,7 @@ async def test_barrier_cost(
     params = list(product((False, True), Search))
     previous = 0
     calls = 0
+    retry = TransactionRetry()
 
     def count(*args: object) -> None:
         nonlocal calls
@@ -81,6 +105,8 @@ async def test_barrier_cost(
                         flush=True,
                     )
 
+                repeats: Counter[tuple[bool, Search]] = Counter()
+                statements: Counter[tuple[bool, Search]] = Counter()
                 stop = asyncio.Event()
                 worker = asyncio.create_task(change_tail(migration_engine, stop))
                 try:
@@ -93,26 +119,32 @@ async def test_barrier_cost(
                             )
                             before = calls
                             started = perf_counter()
-                            async with session.begin():
-                                result = await probe.candidates(sub, strategy)
+                            result, attempts = await read_page(probe, strategy, retry)
                             elapsed = (perf_counter() - started) * 1000
 
                             assert result == expected
-                            assert calls - before == (
-                                1 if strategy == Search.DIRECT else 2
+                            expected_calls = 1 if strategy == Search.DIRECT else 2
+                            assert (
+                                expected_calls
+                                <= calls - before
+                                <= attempts * expected_calls
                             )
+
                             if iteration >= 8:
                                 samples[key].append(elapsed)
+                                repeats[key] += attempts - 1
+                                statements[key] += calls - before
                 finally:
                     stop.set()
                     writes = await worker
 
                 assert writes > 0
                 for (projected, strategy), timings in samples.items():
+                    key = (projected, strategy)
                     timings.sort()
                     assert len(timings) == 100
                     print(
                         f"\nphase=barrier blocked={blocked} projected={projected} strategy={strategy.value}"
-                        f" writes={writes} n=100 p50={timings[49]:.3f} p95={timings[94]:.3f} p99={timings[98]:.3f}",
+                        f" retries={repeats[key]} sql={statements[key] / 100:.2f} writes={writes} n=100 p50={timings[49]:.3f} p95={timings[94]:.3f} p99={timings[98]:.3f}",
                         flush=True,
                     )
