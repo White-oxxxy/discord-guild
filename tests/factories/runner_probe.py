@@ -25,6 +25,7 @@ from src.infra.adapters.transactional_manager.exception import (
 from src.infra.adapters.transactional_manager.retry import is_serialization_conflict
 from src.infra.config_loader import load_config
 from tests.factories.barrier_inbox import BarrierInboxAdapter, barrier_processor
+from tests.factories.claim_limit import ClaimWait, limited_processor
 from tests.factories.page_isolation import PageMode, PageProcessor, page_sessions
 from tests.factories.retry_diagnostics import RetryDiagnostics
 
@@ -66,6 +67,8 @@ def conflict_stage(error: Exception) -> str:
 class RunnerProbe:
     workers: int = 2
     mode: PageMode = PageMode.SHARED
+    limits: dict[str, ClaimWait] = field(default_factory=dict)
+    skipped_polls: int = 0
     diagnostics: RetryDiagnostics = field(default_factory=RetryDiagnostics)
     stages: Counter[str] = field(default_factory=Counter)
     recoveries: list[tuple[str, float]] = field(default_factory=list)
@@ -144,19 +147,26 @@ class RunnerProbe:
                 captured.append((event.event_id, perf_counter()))
 
             try:
-                processor = replace(
-                    barrier_processor(handler._processor), _handle=capture
+                wait = self.limits.get(name)
+                base = barrier_processor(
+                    handler._processor, candidate_key=wait is not None
                 )
+                processor = PageProcessor.from_processor(
+                    replace(base, _handle=capture), sessions[name]
+                )
+                before = wait.skips if wait is not None else 0
+                if wait is not None:
+                    processor = limited_processor(processor, wait)
+
                 result = await original(
-                    replace(
-                        handler,
-                        _processor=PageProcessor.from_processor(
-                            processor, sessions[name]
-                        ),
-                    ),
+                    replace(handler, _processor=processor),
                     delay_ms=delay_ms,
                 )
                 done = perf_counter()
+
+                if result is None and wait is not None and wait.skips > before:
+                    self.skipped_polls += 1
+
                 if result is None or isinstance(result, CircuitBreakerSkipped):
                     return result
 

@@ -219,3 +219,6 @@ load-claim-contention: _stand-host
 
 load-claim-limit: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_claim_limit_load.py
+
+load-mixed-claims: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_mixed_claims_load.py

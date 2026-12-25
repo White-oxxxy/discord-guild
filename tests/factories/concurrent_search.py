@@ -65,7 +65,8 @@ async def compare_workers(
     probe: RunnerProbe | None = None,
     accessible: bool = False,
     writer: bool = True,
-) -> None:
+    drain: bool = False,
+) -> set[UUID]:
     await prepare_progress(engine)
     await add_barriers(engine, 1, blocked)
     session = await scope.get(AsyncSession)
@@ -92,6 +93,11 @@ async def compare_workers(
             roles=template.roles,
             joined_at=template.observed_at,
         )
+
+    target = count
+    if drain:
+        assert writer and accessible and probe is not None
+        target += (groups - blocked) * depth
 
     initial = groups * depth
     for start in range(0, initial, 256):
@@ -210,7 +216,7 @@ async def compare_workers(
                 else:
                     tasks.create_task(
                         probe.listen(
-                            runners, count, slots, ready, claims, commits, processed
+                            runners, target, slots, ready, claims, commits, processed
                         )
                     )
             elapsed = perf_counter() - started
@@ -223,9 +229,24 @@ async def compare_workers(
             )
         ).all()
 
+        if drain:
+            deferred = await session.scalar(
+                select(row.id)
+                .where((row.failure_count != 0) | row.next_attempt_at.is_not(None))
+                .limit(1)
+            )
+            assert deferred is None
+
     assert len(writes) == (count if writer else 0)
     assert len(rows) == 2 * (initial + len(writes))
-    assert len(processed) == count
+    assert len(processed) == target
+    if drain:
+        assert processed == {
+            r.event_id
+            for r in rows
+            if r.subscription == COMMAND and int(r.queue_key) > blocked
+        }
+
     for identity, key, subscription, status in rows:
         if subscription == COMMAND and identity in processed:
             assert int(key) > blocked
@@ -268,11 +289,17 @@ async def compare_workers(
         )
 
     rate = "pairs_s" if writer else "processed_s"
+    if drain:
+        rate = "processed_s"
+        details += f" writes={len(writes)}"
+
     write_times = latency("write", writes) if writer else "writes=0"
     print(
-        f"\nphase=concurrent query={query} depth={depth} blocked={blocked} n={count} "
-        f"{rate}={count / elapsed:.2f} {latency('claim', claims)} "
+        f"\nphase=concurrent query={query} depth={depth} blocked={blocked} n={target} "
+        f"{rate}={target / elapsed:.2f} {latency('claim', claims)} "
         f"{latency('finish', commits)} {write_times} "
         f"exhausted={exhausted} worker_40001={retries.total() - retries['writer']} writer_40001={retries['writer']}{details}",
         flush=True,
     )
+
+    return processed

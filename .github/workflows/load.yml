@@ -50,6 +50,7 @@ on:
           - load-page-isolation
           - load-claim-contention
           - load-claim-limit
+          - load-mixed-claims
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
