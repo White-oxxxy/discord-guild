@@ -37,6 +37,7 @@ from tests.factories.depth_search import PageQuery
 from tests.factories.observations import member_update
 from tests.factories.page_search import page_search
 from tests.factories.page_workers import page_workers
+from tests.factories.runner_probe import RunnerProbe
 
 COMMAND = InboxSubscription.COMMAND
 EVIDENCE = InboxSubscription.EVIDENCE
@@ -44,7 +45,11 @@ EVIDENCE = InboxSubscription.EVIDENCE
 
 def latency(name: str, values: list[float]) -> str:
     p95 = sorted(values)[ceil(len(values) * 0.95) - 1]
-    return f"{name}_p50={median(values):.2f} {name}_p95={p95:.2f}"
+    p99 = sorted(values)[ceil(len(values) * 0.99) - 1]
+    return (
+        f"{name}_p50={median(values):.2f} {name}_p95={p95:.2f} "
+        f"{name}_p99={p99:.2f} {name}_max={max(values):.2f}"
+    )
 
 
 async def compare_workers(
@@ -57,6 +62,8 @@ async def compare_workers(
     depth: int,
     blocked: int,
     count: int,
+    probe: RunnerProbe | None = None,
+    accessible: bool = False,
 ) -> None:
     await prepare_progress(engine)
     await add_barriers(engine, 1, blocked)
@@ -67,13 +74,19 @@ async def compare_workers(
 
     def observation(index: int) -> GuildMemberObservedIntegrationEvent:
         guild = index % groups + 1
+        position = 101 + index // groups
+        if accessible and index >= initial:
+            cycle, offset = divmod(index - initial, groups - blocked)
+            guild = blocked + offset + 1
+            position = 101 + depth + cycle
+
         return replace(
             member_update(template),
             action="add",
             guild_id=str(guild),
             user_id=str(index + 10000),
             source_key=f"session-1:{index + 1}",
-            stream_position=101 + index // groups,
+            stream_position=position,
             accurate_at=template.observed_at + timedelta(seconds=index + 1),
             roles=template.roles,
             joined_at=template.observed_at,
@@ -101,7 +114,7 @@ async def compare_workers(
     processed: set[UUID] = set()
     retries: Counter[str] = Counter()
     classify = retry.is_serialization_conflict
-    ready = asyncio.Barrier(3)
+    ready = asyncio.Barrier(3 if probe is None else probe.workers + 1)
     slots = asyncio.Semaphore(8)
 
     def conflict(error: Exception) -> bool:
@@ -110,6 +123,8 @@ async def compare_workers(
             task = asyncio.current_task()
             assert task is not None
             retries[task.get_name()] += 1
+            if probe is not None and task.get_name() != "writer":
+                probe.conflict(task.get_name(), error)
         return result
 
     async def write() -> None:
@@ -182,8 +197,15 @@ async def compare_workers(
             started = perf_counter()
             async with asyncio.timeout(180), asyncio.TaskGroup() as tasks:
                 tasks.create_task(write(), name="writer")
-                for i, runner in enumerate(runners):
-                    tasks.create_task(consume(runner), name=f"worker{i}")
+                if probe is None:
+                    for i, runner in enumerate(runners):
+                        tasks.create_task(consume(runner), name=f"worker{i}")
+                else:
+                    tasks.create_task(
+                        probe.listen(
+                            runners, count, slots, ready, claims, commits, processed
+                        )
+                    )
             elapsed = perf_counter() - started
 
     row = InboxDeliveryModel
@@ -206,10 +228,26 @@ async def compare_workers(
     assert {
         r.event_id for r in rows if r.status == MessageStatus.PROCESSED
     } == processed
+    details = ""
+    if probe is not None:
+        exhausted = len(probe.recoveries)
+        stages = ",".join(
+            f"{key}:{value}" for key, value in sorted(probe.stages.items())
+        )
+        pauses = ",".join(f"{name}:{ms:.1f}" for name, ms in probe.recoveries)
+        progress = Counter(
+            r.queue_key for r in rows if r.status == MessageStatus.PROCESSED
+        )
+        details = (
+            f" workers={probe.workers} accessible={int(accessible)} "
+            f"groups_served={len(progress)} stages={stages or '-'} "
+            f"overlap={probe.overlaps} recovery_ms={pauses or '-'}"
+        )
+
     print(
         f"\nphase=concurrent query={query} depth={depth} blocked={blocked} n={count} "
         f"pairs_s={count / elapsed:.2f} {latency('claim', claims)} "
         f"{latency('finish', commits)} {latency('write', writes)} "
-        f"exhausted={exhausted} worker_40001={retries.total() - retries['writer']} writer_40001={retries['writer']}",
+        f"exhausted={exhausted} worker_40001={retries.total() - retries['writer']} writer_40001={retries['writer']}{details}",
         flush=True,
     )
