@@ -216,3 +216,6 @@ load-page-isolation: _stand-host
 
 load-claim-contention: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_claim_contention_load.py
+
+load-claim-limit: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_claim_limit_load.py

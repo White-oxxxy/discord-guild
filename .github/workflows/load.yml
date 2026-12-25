@@ -49,6 +49,7 @@ on:
           - load-search-conflicts
           - load-page-isolation
           - load-claim-contention
+          - load-claim-limit
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

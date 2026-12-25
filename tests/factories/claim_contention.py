@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from time import perf_counter
 from unittest.mock import patch
 from uuid import UUID
@@ -36,6 +36,7 @@ from src.infra.db.settings import CockroachSettings
 from tests.factories.barrier_guard import prepare_progress
 from tests.factories.barrier_inbox import barrier_processor
 from tests.factories.barrier_queue import add_barriers
+from tests.factories.claim_limit import ClaimLimit, ClaimWait, limited_processor
 from tests.factories.observations import member_update
 from tests.factories.page_isolation import PageMode, PageProcessor, page_sessions
 from tests.factories.page_search import page_search
@@ -68,6 +69,9 @@ async def cached_processor(
     kw_only=True,
 )
 class ClaimTrace:
+    wait: ClaimWait = field(default_factory=ClaimWait)
+    connects: int = 0
+    invalidations: int = 0
     calls: int = 0
     started: float = 0
     current: str = ""
@@ -76,7 +80,14 @@ class ClaimTrace:
     timeouts: int = 0
     polls: int = 0
     elapsed: float = 0
+    before_release: bool = False
     lookups: int = 0
+
+    def connected(self, *args: object) -> None:
+        self.connects += 1
+
+    def invalidated(self, *args: object) -> None:
+        self.invalidations += 1
 
     def before(
         self, connection: object, cursor: object, statement: str, *args: object
@@ -140,7 +151,8 @@ async def run_peer(
         )
         try:
             result = await original(
-                replace(handler, _processor=processor), delay_ms=delay_ms
+                replace(handler, _processor=limited_processor(processor, trace.wait)),
+                delay_ms=delay_ms,
             )
             if result is MessageStatus.PROCESSED:
                 trace.elapsed = (perf_counter() - started) * 1000
@@ -157,6 +169,8 @@ async def run_peer(
             stop.set()
             raise
 
+    event.listen(pool, "connect", trace.connected)
+    event.listen(pool, "invalidate", trace.invalidated)
     event.listen(pool, "before_cursor_execute", trace.before)
     event.listen(pool, "after_cursor_execute", trace.finish)
     event.listen(pool, "handle_error", trace.finish)
@@ -165,6 +179,8 @@ async def run_peer(
             started = perf_counter()
             await runner._listen(ResilientInboxProcessor[InboxProcessor], stop)
     finally:
+        event.remove(pool, "connect", trace.connected)
+        event.remove(pool, "invalidate", trace.invalidated)
         event.remove(pool, "before_cursor_execute", trace.before)
         event.remove(pool, "after_cursor_execute", trace.finish)
         event.remove(pool, "handle_error", trace.finish)
@@ -180,6 +196,7 @@ async def measure_claim(
     *,
     hold_ms: int,
     candidate_key: bool,
+    limit: ClaimLimit = ClaimLimit.DEFAULT,
 ) -> ClaimTrace:
     await prepare_progress(engine)
     await add_barriers(engine, 77, 77)
@@ -194,12 +211,14 @@ async def measure_claim(
             await inbox.add(item, subscription=InboxSubscription.COMMAND)
 
     acquired = asyncio.Event()
-    trace = ClaimTrace()
+    released = asyncio.Event()
+    trace = ClaimTrace(wait=ClaimWait(mode=limit))
 
     async def hold(item: BaseIntegrationEvent) -> None:
         assert item.event_id == first.event_id
         acquired.set()
         await asyncio.sleep(hold_ms / 1000)
+        released.set()
 
     with page_search("preflight"):
         async with claim_runner(engine) as runner:
@@ -220,6 +239,7 @@ async def measure_claim(
                 await run_peer(
                     runner, other.event_id, trace, candidate_key=candidate_key
                 )
+                trace.before_release = not released.is_set()
 
             assert task.result() is MessageStatus.PROCESSED
 
