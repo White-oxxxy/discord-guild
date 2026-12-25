@@ -44,6 +44,7 @@ on:
           - load-page-search
           - load-position-layout
           - load-depth-search
+          - load-concurrent-search
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect

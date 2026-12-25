@@ -201,3 +201,6 @@ load-position-layout: _stand-host
 
 load-depth-search: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_depth_search_load.py
+
+load-concurrent-search: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_concurrent_search_load.py
