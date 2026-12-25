@@ -183,3 +183,6 @@ load-batch-isolation: _stand-host
 
 load-guild-barriers: _stand-host
     GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_guild_barrier.py tests/integration/infra/inbox_outbox/test_guild_barrier_load.py
+
+load-barrier-guards: _stand-host
+    GUILD_LOAD_TESTS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_guild_barrier.py tests/integration/infra/inbox_outbox/test_barrier_guard_load.py

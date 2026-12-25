@@ -1,3 +1,4 @@
+import asyncio
 from dataclasses import replace
 from datetime import timedelta
 
@@ -23,6 +24,7 @@ from src.infra.db.models.base import BaseModel
 from src.infra.db.models.directory import DirectoryProgressModel
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.quarantine import InboxProcessingBarrierModel
+from tests.factories.barrier_guard import Guard, acquire, finish, prepare_progress
 from tests.factories.barrier_queue import add_barriers, plan_tables, prepare_queue
 from tests.factories.guild_barrier import GuildBarrierProbe, Search
 from tests.factories.observations import member_update
@@ -435,3 +437,107 @@ async def test_unknown_guild_cannot_bypass_broad_barrier(
                 for strategy in Search:
                     assert not await probe.candidates(subscription, strategy)
                 assert await probe.claim("11", subscription) is None
+
+
+@pytest.mark.parametrize("strategy", list(Guard))
+async def test_first_guard_concurrency(
+    checkpoint_app: AsyncContainer, migration_engine: AsyncEngine, strategy: Guard
+) -> None:
+    await prepare_progress(migration_engine)
+
+    async def write(first: str, second: str, *, advance: bool) -> None:
+        async with checkpoint_app() as scope:
+            session = await scope.get(AsyncSession)
+
+            async def process() -> None:
+                async with session.begin():
+                    revisions = await acquire(session, strategy, first, second, first)
+                    assert list(revisions) == ["11", "22"]
+                    await finish(session, strategy, revisions, advance=advance)
+
+            await TransactionRetry().run(process)
+
+    await asyncio.gather(
+        write("11", "22", advance=True), write("22", "11", advance=False)
+    )
+
+    async with migration_engine.connect() as connection:
+        rows = await connection.exec_driver_sql(
+            "SELECT applied_position, revision FROM directory_progress"
+        )
+        assert rows.all() == [(1, 2), (1, 2)]
+
+
+@pytest.mark.parametrize("subscription", SUBSCRIPTIONS)
+async def test_progress_guard_rolls_back_late_delivery(
+    checkpoint_app: AsyncContainer,
+    migration_engine: AsyncEngine,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    subscription: InboxSubscription,
+) -> None:
+    await prepare_progress(migration_engine)
+    strategy = Guard.OPTIMISTIC
+    pending = observation(member_observed, "11", 1, 1)
+    deliveries = InboxDeliveryModel
+
+    async with checkpoint_app() as worker, checkpoint_app() as writer:
+        session = await worker.get(AsyncSession)
+        other = await writer.get(AsyncSession)
+        inbox = await worker.get(Inbox)
+        quarantine = await writer.get(Quarantine)
+        probe = GuildBarrierProbe(session=session)
+
+        async with session.begin():
+            await acquire(session, strategy, "11")
+            await inbox.add(pending, subscription=InboxSubscription.COMMAND)
+
+        attempts = 0
+
+        async def process() -> None:
+            nonlocal attempts
+            attempts += 1
+            async with session.begin():
+                revisions = await acquire(session, strategy, "11")
+                selected = await probe.claim("11", subscription)
+                if attempts > 1:
+                    assert selected is None
+                    return
+
+                assert selected == pending.event_id
+                async with other.begin():
+                    current = await acquire(other, strategy, "11")
+                    await block(quarantine, 2, 1, "11")
+                    await finish(other, strategy, current, advance=False)
+
+                await session.execute(
+                    update(deliveries)
+                    .where(
+                        deliveries.subscription == subscription,
+                        deliveries.event_id == selected,
+                    )
+                    .values(status=MessageStatus.PROCESSED)
+                )
+                await finish(
+                    session,
+                    strategy,
+                    revisions,
+                    advance=subscription is InboxSubscription.COMMAND,
+                )
+
+        await TransactionRetry().run(process)
+        assert attempts == 2
+
+        async with session.begin():
+            assert (
+                await session.scalar(
+                    select(deliveries.status).where(
+                        deliveries.subscription == subscription
+                    )
+                )
+                == MessageStatus.PENDING
+            )
+            assert (
+                await session.execute(
+                    text("SELECT applied_position, revision FROM directory_progress")
+                )
+            ).one() == (0, 1)

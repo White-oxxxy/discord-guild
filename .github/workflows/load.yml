@@ -38,6 +38,7 @@ on:
           - load-inbox-batch
           - load-batch-isolation
           - load-guild-barriers
+          - load-barrier-guards
           - load-uncoordinated
           - load-sql-gateway
           - load-reconnect
