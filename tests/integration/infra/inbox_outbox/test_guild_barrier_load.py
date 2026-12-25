@@ -96,9 +96,10 @@ async def test_barrier_cost(
 
                 for projected, strategy in params:
                     probe = GuildBarrierProbe(session=session, projected=projected)
-                    filtered = strategy == Search.DIRECT or blocked > 0
+                    filtered = strategy in (Search.DIRECT, Search.SPLIT) or blocked > 0
                     tables = await plan_tables(
-                        migration_engine, probe.page(sub, filtered=filtered)
+                        migration_engine,
+                        probe.page(sub, filtered=filtered, strategy=strategy),
                     )
                     print(
                         f"\nphase=plan blocked={blocked} projected={projected} strategy={strategy.value} tables={tables}",
@@ -123,7 +124,9 @@ async def test_barrier_cost(
                             elapsed = (perf_counter() - started) * 1000
 
                             assert result == expected
-                            expected_calls = 1 if strategy == Search.DIRECT else 2
+                            expected_calls = (
+                                1 if strategy in (Search.DIRECT, Search.SPLIT) else 2
+                            )
                             assert (
                                 expected_calls
                                 <= calls - before

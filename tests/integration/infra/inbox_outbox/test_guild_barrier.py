@@ -405,3 +405,33 @@ async def test_guard_revision_rejects_late_completion(
                 )
                 == MessageStatus.PENDING
             )
+
+
+@pytest.mark.parametrize("scope", [BarrierScope.PARTITION, BarrierScope.STREAM])
+async def test_unknown_guild_cannot_bypass_broad_barrier(
+    checkpoint_app: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    scope: BarrierScope,
+) -> None:
+    async with checkpoint_app() as request:
+        session = await request.get(AsyncSession)
+        inbox = await request.get(Inbox)
+        quarantine = await request.get(Quarantine)
+        probe = GuildBarrierProbe(session=session)
+
+        async with session.begin():
+            await inbox.add(
+                observation(member_observed, "11", 100, 1),
+                subscription=InboxSubscription.COMMAND,
+            )
+            await quarantine.register(
+                kafka_record(),
+                error_code="unknown_guild",
+                barriers=(ProcessingBarrier(scope=scope),),
+            )
+
+        async with session.begin():
+            for subscription in SUBSCRIPTIONS:
+                for strategy in Search:
+                    assert not await probe.candidates(subscription, strategy)
+                assert await probe.claim("11", subscription) is None

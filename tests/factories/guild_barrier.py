@@ -19,6 +19,8 @@ from src.infra.db.models.quarantine import (
 
 class Search(StrEnum):
     DIRECT = "direct"
+    SPLIT = "split"
+    SPLIT_PREFLIGHT = "split_preflight"
     PREFLIGHT = "preflight"
 
 
@@ -31,7 +33,7 @@ class GuildBarrierProbe:
     session: AsyncSession
     projected: bool = False
 
-    def _eligible(self, statement: Select) -> Select:
+    def _eligible(self, statement: Select, *, split: bool = True) -> Select:
         row = InboxDeliveryModel
         barrier = InboxProcessingBarrierModel
         refusal = KafkaQuarantineModel
@@ -51,34 +53,40 @@ class GuildBarrierProbe:
             )
 
         boundary = barrier.first_blocked_position
+        conflict = and_(
+            barrier.scope_key == row.queue_key,
+            or_(
+                boundary.is_(None),
+                position.is_(None),
+                position > boundary,
+                and_(
+                    position == boundary,
+                    refusal.admitted_event_id.is_distinct_from(row.event_id),
+                ),
+            ),
+        )
         blocked = (
             select(barrier.id)
             .join(refusal, refusal.id == barrier.quarantine_id)
-            .where(
-                or_(
-                    barrier.scope != BarrierScope.GUILD,
-                    and_(
-                        barrier.scope_key == row.queue_key,
-                        or_(
-                            boundary.is_(None),
-                            position.is_(None),
-                            position > boundary,
-                            and_(
-                                position == boundary,
-                                refusal.admitted_event_id.is_distinct_from(
-                                    row.event_id
-                                ),
-                            ),
-                        ),
-                    ),
-                )
-            )
             .correlate(row, InboxMessageModel)
         )
 
+        broad = barrier.scope != BarrierScope.GUILD
+        if split:
+            statement = statement.where(~select(barrier.id).where(broad).exists())
+            blocked = blocked.where(barrier.scope == BarrierScope.GUILD, conflict)
+        else:
+            blocked = blocked.where(or_(broad, conflict))
+
         return statement.where(~blocked.exists())
 
-    def page(self, subscription: InboxSubscription, *, filtered: bool) -> Select:
+    def page(
+        self,
+        subscription: InboxSubscription,
+        *,
+        filtered: bool,
+        strategy: Search = Search.DIRECT,
+    ) -> Select:
         row = InboxDeliveryModel
         statement = _heads(subscription, ()).element
         assert isinstance(statement, Select)
@@ -88,7 +96,9 @@ class GuildBarrierProbe:
         )
 
         if filtered:
-            statement = self._eligible(statement)
+            statement = self._eligible(
+                statement, split=strategy in (Search.SPLIT, Search.SPLIT_PREFLIGHT)
+            )
 
         heads = statement.subquery()
         return (
@@ -100,12 +110,12 @@ class GuildBarrierProbe:
     async def candidates(
         self, subscription: InboxSubscription, strategy: Search
     ) -> list[str]:
-        filtered = strategy == Search.DIRECT or bool(
+        filtered = strategy in (Search.DIRECT, Search.SPLIT) or bool(
             await self.session.scalar(
                 select(select(InboxProcessingBarrierModel.id).exists())
             )
         )
-        page = self.page(subscription, filtered=filtered)
+        page = self.page(subscription, filtered=filtered, strategy=strategy)
         return list(await self.session.scalars(page))
 
     async def claim(self, guild: str, subscription: InboxSubscription) -> UUID | None:
