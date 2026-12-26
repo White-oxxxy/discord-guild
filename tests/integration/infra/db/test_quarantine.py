@@ -11,6 +11,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, QuarantineStatus
+from src.infra.db.models.directory import DirectoryObservationModel
 from src.infra.db.models.quarantine import (
     InboxProcessingBarrierModel,
     KafkaQuarantineModel,
@@ -82,6 +83,8 @@ async def test_invalid_quarantine_record(
         {"scope": "guild", "scope_key": "1", "first_blocked_position": 2**64},
         {"scope": "partition", "scope_key": "1"},
         {"scope": "stream", "first_blocked_position": 1},
+        {"scope": "stream", "command_delivery_id": uuid4()},
+        {"scope": "guild", "scope_key": "1", "command_delivery_id": uuid4()},
     ],
 )
 async def test_invalid_barrier_rolls_back_rejection(
@@ -179,3 +182,193 @@ async def test_admission_preserves_independent_barriers(
             await connection.execute(
                 delete(KafkaQuarantineModel).where(KafkaQuarantineModel.id == first)
             )
+
+
+async def test_barrier_revision_preserves_existing_progress(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0022")
+
+    async with migration_engine.begin() as connection:
+        await connection.exec_driver_sql(
+            "INSERT INTO directory_progress (guild_id, applied_position) VALUES ('11', 9)"
+        )
+
+    await asyncio.to_thread(command.upgrade, config, "0023")
+
+    async with migration_engine.begin() as connection:
+        progress = await connection.exec_driver_sql(
+            "SELECT applied_position, barrier_revision FROM directory_progress WHERE guild_id = '11'"
+        )
+        assert progress.one() == (9, 0)
+
+        identity = await connection.scalar(
+            rejected_record().returning(KafkaQuarantineModel.id)
+        )
+        await connection.execute(
+            insert(InboxProcessingBarrierModel).values(
+                quarantine_id=identity, scope=BarrierScope.GUILD, scope_key="11"
+            )
+        )
+
+    with pytest.raises(CommandError, match="Inbox barriers"):
+        await asyncio.to_thread(command.downgrade, config, "0022")
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(delete(InboxProcessingBarrierModel))
+
+    await asyncio.to_thread(command.downgrade, config, "0022")
+
+    async with migration_engine.connect() as connection:
+        progress = await connection.exec_driver_sql(
+            "SELECT applied_position FROM directory_progress WHERE guild_id = '11'"
+        )
+        assert progress.scalar_one() == 9
+
+
+async def test_delivery_binding_does_not_infer_legacy_admissions(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0023")
+
+    async with migration_engine.begin() as connection:
+        identity = await connection.scalar(
+            rejected_record()
+            .values(status=QuarantineStatus.ADMITTED, admitted_event_id=uuid4())
+            .returning(KafkaQuarantineModel.id)
+        )
+        await connection.execute(
+            insert(InboxProcessingBarrierModel).values(
+                quarantine_id=identity,
+                scope=BarrierScope.GUILD,
+                scope_key="11",
+                first_blocked_position=1,
+            )
+        )
+
+    await asyncio.to_thread(command.upgrade, config, "0024")
+
+    barrier = InboxProcessingBarrierModel
+    async with migration_engine.begin() as connection:
+        saved = await connection.execute(
+            select(barrier.quarantine_id, barrier.command_delivery_id)
+        )
+        assert saved.one() == (identity, None)
+
+        await connection.execute(update(barrier).values(command_delivery_id=uuid4()))
+
+    with pytest.raises(CommandError, match="reference command deliveries"):
+        await asyncio.to_thread(command.downgrade, config, "0023")
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(update(barrier).values(command_delivery_id=None))
+
+    await asyncio.to_thread(command.downgrade, config, "0023")
+
+    async with migration_engine.connect() as connection:
+        assert await connection.scalar(select(barrier.quarantine_id)) == identity
+
+
+async def test_route_migration_preserves_explicit_partition_barriers(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0024")
+    barrier = InboxProcessingBarrierModel
+
+    async with migration_engine.begin() as connection:
+        identity = await connection.scalar(
+            rejected_record().returning(KafkaQuarantineModel.id)
+        )
+        await connection.execute(
+            insert(barrier).values(
+                quarantine_id=identity, scope=BarrierScope.PARTITION, scope_key=""
+            )
+        )
+
+    await asyncio.to_thread(command.upgrade, config, "0025")
+
+    async with migration_engine.begin() as connection:
+        saved = await connection.execute(
+            select(barrier.quarantine_id, barrier.awaiting_route)
+        )
+        assert saved.one() == (identity, False)
+        await connection.execute(update(barrier).values(awaiting_route=True))
+
+    with pytest.raises(IntegrityError):
+        async with migration_engine.begin() as connection:
+            await connection.execute(update(barrier).values(scope=BarrierScope.STREAM))
+
+    with pytest.raises(CommandError, match="await routing"):
+        await asyncio.to_thread(command.downgrade, config, "0024")
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(update(barrier).values(awaiting_route=False))
+
+    await asyncio.to_thread(command.downgrade, config, "0024")
+
+    async with migration_engine.connect() as connection:
+        assert await connection.scalar(select(barrier.quarantine_id)) == identity
+
+
+async def test_directory_command_migration_preserves_receipts_without_guessing_ids(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0025")
+    receipt = DirectoryObservationModel
+    event_id = uuid4()
+    evidence_id = uuid4()
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(
+            insert(receipt).values(
+                guild_id="11",
+                stream_position=1,
+                observation_id=uuid4(),
+                event_id=event_id,
+                event_type="guild.member.observed",
+                command_applied=True,
+                evidence_delivery_id=evidence_id,
+            )
+        )
+
+    await asyncio.to_thread(command.upgrade, config, "0026")
+
+    previous = select(
+        receipt.event_id, receipt.evidence_delivery_id, receipt.command_applied
+    )
+
+    async with migration_engine.connect() as connection:
+        saved = await connection.execute(
+            previous.add_columns(receipt.command_delivery_id)
+        )
+        assert saved.one() == (event_id, evidence_id, True, None)
+
+    with pytest.raises(IntegrityError):
+        async with migration_engine.begin() as connection:
+            await connection.execute(
+                update(receipt).values(
+                    command_delivery_id=uuid4(), command_applied=False
+                )
+            )
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(update(receipt).values(command_delivery_id=uuid4()))
+
+    with pytest.raises(CommandError, match="directory observations reference"):
+        await asyncio.to_thread(command.downgrade, config, "0025")
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(update(receipt).values(command_delivery_id=None))
+
+    await asyncio.to_thread(command.downgrade, config, "0025")
+
+    async with migration_engine.connect() as connection:
+        assert (await connection.execute(previous)).one() == (
+            event_id,
+            evidence_id,
+            True,
+        )

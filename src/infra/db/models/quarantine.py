@@ -96,6 +96,8 @@ class InboxProcessingBarrierModel(BaseModel):
     )
     scope_key: Mapped[str] = mapped_column(server_default="")
     first_blocked_position: Mapped[Decimal | None] = mapped_column(Numeric(20, 0))
+    command_delivery_id: Mapped[UUID | None]
+    awaiting_route: Mapped[bool] = mapped_column(server_default=text("false"))
     created_at: Mapped[Timestamp] = mapped_column(server_default=func.now())
 
     __table_args__ = (
@@ -107,6 +109,14 @@ class InboxProcessingBarrierModel(BaseModel):
         CheckConstraint(
             "first_blocked_position BETWEEN 1 AND 18446744073709551615",
             name="ck_inbox_barrier_position",
+        ),
+        CheckConstraint(
+            "command_delivery_id IS NULL OR (scope = 'guild' AND first_blocked_position IS NOT NULL)",
+            name="ck_inbox_barrier_delivery",
+        ),
+        CheckConstraint(
+            "NOT awaiting_route OR scope = 'partition'",
+            name="ck_inbox_barrier_route",
         ),
         Index(
             "ix_inbox_barrier_guild",

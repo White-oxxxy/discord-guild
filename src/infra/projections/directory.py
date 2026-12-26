@@ -30,6 +30,13 @@ from src.infra.db.models.directory import (
 from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 
 
+def directory_payload_digest(event: DirectoryObservation) -> str:
+    payload = IntegrationEventMessageConvertor.payload(event)
+    data = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    return hashlib.sha256(data.encode()).hexdigest()
+
+
 class DirectoryDelivery(Enum):
     FIRST = auto()
     SECOND = auto()
@@ -44,13 +51,21 @@ class DirectoryPositionProjection:
     _session: AsyncSession
 
     @staticmethod
-    def _digest(event: DirectoryObservation) -> str:
-        payload = IntegrationEventMessageConvertor.payload(event)
-        data = json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), allow_nan=False
-        )
+    def _command_delivery(event: DirectoryObservation) -> ScalarSelect[UUID]:
+        delivery = InboxDeliveryModel
 
-        return hashlib.sha256(data.encode()).hexdigest()
+        return (
+            select(delivery.id)
+            .where(
+                delivery.event_id == event.event_id,
+                delivery.subscription == InboxSubscription.COMMAND,
+                delivery.queue_key == event.guild_id,
+                delivery.source_context == event.source_context,
+                delivery.aggregate_type == event.aggregate_type,
+                delivery.status == MessageStatus.PROCESSING,
+            )
+            .scalar_subquery()
+        )
 
     @staticmethod
     def _evidence_delivery(event: DirectoryObservation) -> ScalarSelect[UUID]:
@@ -135,7 +150,7 @@ class DirectoryPositionProjection:
             if payload != IntegrationEventMessageConvertor.payload(event):
                 raise InboxMessageRejectedException(event_id=event.event_id)
 
-        elif previous.payload_sha256 != self._digest(event):
+        elif previous.payload_sha256 != directory_payload_digest(event):
             raise InboxMessageRejectedException(event_id=event.event_id)
 
         if subscription is InboxSubscription.EVIDENCE:
@@ -175,7 +190,10 @@ class DirectoryPositionProjection:
                 event_type=event.event_type,
                 entity_id=entity_id,
                 command_applied=command_applied,
-                payload_sha256=self._digest(event),
+                command_delivery_id=(
+                    self._command_delivery(event) if command_applied else None
+                ),
+                payload_sha256=directory_payload_digest(event),
                 evidence_delivery_id=(
                     self._evidence_delivery(event)
                     if InboxSubscriptionPolicy.requires_evidence(event)
@@ -200,10 +218,14 @@ class DirectoryPositionProjection:
                     receipt.stream_position == position,
                     receipt.observation_id == event.observation_id,
                     receipt.event_type == event.event_type,
-                    receipt.payload_sha256 == self._digest(event),
+                    receipt.payload_sha256 == directory_payload_digest(event),
                     receipt.command_applied.is_(False),
                 )
-                .values(command_applied=True, event_id=event.event_id)
+                .values(
+                    command_applied=True,
+                    command_delivery_id=self._command_delivery(event),
+                    event_id=event.event_id,
+                )
                 .returning(receipt.observation_id)
             )
 
