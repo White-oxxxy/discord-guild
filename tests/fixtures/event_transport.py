@@ -1,0 +1,184 @@
+import asyncio
+from collections.abc import AsyncIterator
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+from aiokafka.admin import AIOKafkaAdminClient, NewTopic
+from confluent_kafka import Consumer, Message, TopicCollection, TopicPartition
+from confluent_kafka.admin import AdminClient
+from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
+from discord_python_common.kafka import topic_id_from_bits
+from dishka import AsyncContainer
+
+from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.quarantine import KafkaRecord
+from src.infra.adapters.message_broker.assignment import KafkaAssignment
+from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildMemberObservedIntegrationEvent,
+)
+from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
+from src.infra.adapters.message_broker.routing import KafkaEventRouter
+from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
+from src.infra.adapters.message_broker.topology import KafkaRoutes
+
+_INCOMING = ("discord.collector.directory.v1", "discord.collector.coverage.v1")
+_OUTGOING = tuple(
+    f"discord.guilddirectory.{name}.v1"
+    for name in ("channels", "roles", "profiles", "members")
+)
+
+
+@pytest.fixture
+def transport_generation() -> str:
+    return ".g2"
+
+
+def _bindings(kafka: str, names: tuple[str, ...], generation: str) -> str:
+    admin = AdminClient({"bootstrap.servers": kafka})
+    cluster = admin.describe_cluster().result(timeout=10)
+    topics = admin.describe_topics(
+        TopicCollection([name + generation for name in names])
+    )
+    config = f'\n[kafka.topology]\ncluster_id = "{cluster.cluster_id}"\n'
+
+    for name in names:
+        identity = topics[name + generation].result(timeout=10).topic_id
+        topic_id = topic_id_from_bits(
+            identity.get_most_significant_bits(), identity.get_least_significant_bits()
+        )
+        config += f"""
+[[kafka.topology.bindings]]
+logical_name = "{name}"
+physical_name = "{name}{generation}"
+topic_id = "{topic_id}"
+"""
+
+    return config
+
+
+@pytest.fixture
+async def transport_group(
+    kafka: str,
+    transport_generation: str,
+    schema_registry: str,
+    config_path: Path,
+    queue_request: AsyncContainer,
+    clear_kafka_credentials: None,
+) -> str:
+    group = str(uuid4())
+    config_path.write_text(
+        config_path.read_text()
+        + f"""
+[logging]
+[kafka]
+security_protocol = "PLAINTEXT"
+bootstrap_servers = ["{kafka}"]
+group_id = "{group}"
+[schema_registry]
+url = "{schema_registry}"
+"""
+    )
+    admin = AIOKafkaAdminClient(bootstrap_servers=kafka)
+    try:
+        await admin.start()
+        existing = await admin.list_topics()
+        topics = [
+            NewTopic(name + transport_generation, 1, 1)
+            for name in (
+                *_INCOMING,
+                *_OUTGOING,
+            )
+            if name + transport_generation not in existing
+        ]
+        if topics:
+            await admin.create_topics(topics)
+    finally:
+        await admin.close()
+
+    return group
+
+
+@pytest.fixture
+async def incoming_group(
+    transport_group: str, config_path: Path, kafka: str, transport_generation: str
+) -> str:
+    config_path.write_text(
+        config_path.read_text()
+        + await asyncio.to_thread(_bindings, kafka, _INCOMING, transport_generation)
+    )
+    return transport_group
+
+
+@pytest.fixture
+async def outgoing_group(
+    transport_group: str, config_path: Path, kafka: str, transport_generation: str
+) -> str:
+    config_path.write_text(
+        config_path.read_text()
+        + await asyncio.to_thread(_bindings, kafka, _OUTGOING, transport_generation)
+    )
+    return transport_group
+
+
+@pytest.fixture
+async def consumer_app(incoming_group: str) -> AsyncIterator[AsyncContainer]:
+    async with create_container(process="consumer") as app:
+        yield app
+
+
+@pytest.fixture
+async def assigned_generation(
+    consumer_app: AsyncContainer, collector_record: KafkaRecord
+) -> int:
+    assignment = await consumer_app.get(KafkaAssignment)
+    client = Mock(spec=Consumer)
+    client.cluster_id.return_value = collector_record.cluster_id
+    partition = TopicPartition(collector_record.topic, collector_record.partition)
+
+    assignment.assign(client, [partition])
+
+    return await assignment.admit(partition.topic, partition.partition)
+
+
+@pytest.fixture
+def quarantined_member(
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> GuildMemberObservedIntegrationEvent:
+    return replace(
+        member_observed, stream_position=1, joined_at=member_observed.observed_at
+    )
+
+
+@pytest.fixture
+async def collector_record(
+    consumer_app: AsyncContainer,
+    incoming_group: str,
+    quarantined_member: GuildMemberObservedIntegrationEvent,
+) -> KafkaRecord:
+    routes = await consumer_app.get(KafkaRoutes)
+    router = await consumer_app.get(KafkaEventRouter)
+    registry = await consumer_app.get(AsyncSchemaRegistryClient)
+    records = await consumer_app.get(KafkaRecordCodec)
+
+    logical, key = router.route(quarantined_member)
+    topic = routes.physical(logical)
+    codec = SchemaRegistryCodec(registry, auto_register=True)
+    body = await codec.encode(topic, quarantined_member)
+    headers: list[tuple[str, bytes | str | None]] = [
+        ("event_id", str(quarantined_member.event_id).encode()),
+        ("event_type", quarantined_member.event_type.encode()),
+        ("source_context", b"Collector"),
+        ("event_version", b"1"),
+        ("trace", None),
+        ("trace", b"\x00\xff"),
+    ]
+
+    return records.encode(
+        Message(topic, 0, 0, key.encode(), body, headers),
+        cluster_id=routes.cluster_id,
+        topic_id=dict(routes.topic_ids)[topic],
+        consumer_group=incoming_group,
+    )

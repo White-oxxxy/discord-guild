@@ -82,6 +82,16 @@ class KafkaRoutes:
     def cluster_id(self) -> str:
         return self._topology.cluster_id
 
+    @property
+    def topic_ids(self) -> tuple[tuple[str, str], ...]:
+        return tuple((topic, self.topic_id(topic)) for topic in self.topics)
+
+    def topic_id(self, physical: str) -> str:
+        try:
+            return self._topology.by_physical(physical).topic_id
+        except KafkaTopologyException as error:
+            raise KafkaTopologyMismatchException() from error
+
     def logical(self, physical: str) -> str:
         try:
             return self._topology.by_physical(physical).logical_name

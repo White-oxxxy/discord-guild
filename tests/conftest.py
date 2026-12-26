@@ -2,6 +2,7 @@ pytest_plugins = (
     "tests.fixtures.member_reassessment",
     "tests.fixtures.config",
     "tests.fixtures.kafka",
+    "tests.fixtures.event_transport",
     "tests.fixtures.db",
     "tests.fixtures.sql_cluster",
     "tests.fixtures.history",

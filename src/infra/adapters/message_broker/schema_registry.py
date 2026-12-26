@@ -1,10 +1,14 @@
 import logging
+import struct
 from dataclasses import dataclass, field, fields
 from functools import cache
+from io import BytesIO
 from typing import cast
 
+from adaptix.load_error import LoadError
 from confluent_kafka.schema_registry import (
     AsyncSchemaRegistryClient,
+    dual_schema_id_deserializer,
     topic_record_subject_name_strategy,
 )
 from confluent_kafka.schema_registry.error import OAuthTokenError, SchemaRegistryError
@@ -14,12 +18,13 @@ from confluent_kafka.schema_registry.protobuf import (
     AsyncProtobufSerializer,
     AsyncProtobufSerializerBuilder,
 )
+from confluent_kafka.schema_registry.serde import SchemaId
 from confluent_kafka.serialization import (
     MessageField,
     SerializationContext,
     SerializationError,
 )
-from google.protobuf.message import Message
+from google.protobuf.message import DecodeError, Message
 from httpx2 import TransportError
 
 from src.infra.adapters.log.constants import LogType
@@ -28,6 +33,7 @@ from src.infra.adapters.log.events import event_log_context
 from src.infra.adapters.message_broker.exception import (
     EventDeserializationException,
     EventSerializationException,
+    InvalidKafkaRecordException,
     SchemaCompatibilityException,
     SchemaNotFoundException,
     SchemaRegistrationException,
@@ -54,6 +60,15 @@ _METADATA = (
     "accurate_at",
     "source_context",
 )
+
+
+def _read_schema_id(
+    payload: bytes, context: SerializationContext | None, schema_id: SchemaId
+) -> BytesIO:
+    try:
+        return dual_schema_id_deserializer(payload, context, schema_id)
+    except (SerializationError, EOFError, ValueError, struct.error):
+        raise InvalidKafkaRecordException() from None
 
 
 @cache
@@ -151,6 +166,7 @@ class SchemaRegistryCodec:
                 message_type=cast(Message, message_type),
                 deserializer_config={
                     "subject.name.strategy": topic_record_subject_name_strategy,
+                    "schema.id.deserializer": _read_schema_id,
                 },
             )
             self._deserializers[message_type], _ = await builder.build({}, is_key=False)
@@ -243,16 +259,27 @@ class SchemaRegistryCodec:
                 if not isinstance(message, Message) or not all(
                     message.HasField(name) for name in _METADATA
                 ):
-                    raise SerializationError("Missing Protobuf event metadata")
+                    raise InvalidKafkaRecordException()
 
                 payload = ProtobufEventConvertor.to_dict(message)
 
                 if payload["event_version"] != version:
-                    raise SerializationError("Unexpected contract version")
+                    raise InvalidKafkaRecordException()
 
-                event: T = IntegrationEventConvertor.from_dict(payload, event_type)
+                try:
+                    event: T = IntegrationEventConvertor.from_dict(payload, event_type)
+                except LoadError:
+                    raise InvalidKafkaRecordException() from None
+
+            except InvalidKafkaRecordException:
+                raise
 
             except Exception as err:
+                if isinstance(err, SerializationError) and isinstance(
+                    err.__context__, DecodeError
+                ):
+                    raise InvalidKafkaRecordException() from None
+
                 error = _registry_exception(
                     err=err,
                     topic=topic,

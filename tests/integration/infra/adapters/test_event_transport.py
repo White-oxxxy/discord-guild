@@ -6,11 +6,8 @@ from uuid import uuid4
 
 import pytest
 from aiokafka import AIOKafkaConsumer, TopicPartition
-from aiokafka.admin import AIOKafkaAdminClient, NewTopic
-from confluent_kafka import Message, TopicCollection
-from confluent_kafka.admin import AdminClient
+from confluent_kafka import Message
 from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
-from discord_python_common.kafka import topic_id_from_bits
 from dishka import AsyncContainer
 from faststream.confluent import KafkaBroker
 from sqlalchemy import select
@@ -56,90 +53,6 @@ from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
-
-_INCOMING = ("discord.collector.directory.v1", "discord.collector.coverage.v1")
-_OUTGOING = tuple(
-    f"discord.guilddirectory.{name}.v1"
-    for name in ("channels", "roles", "profiles", "members")
-)
-
-
-def _bindings(kafka: str, names: tuple[str, ...]) -> str:
-    admin = AdminClient({"bootstrap.servers": kafka})
-    cluster = admin.describe_cluster().result(timeout=10)
-    topics = admin.describe_topics(TopicCollection([name + ".g2" for name in names]))
-    config = f'\n[kafka.topology]\ncluster_id = "{cluster.cluster_id}"\n'
-
-    for name in names:
-        identity = topics[name + ".g2"].result(timeout=10).topic_id
-        topic_id = topic_id_from_bits(
-            identity.get_most_significant_bits(), identity.get_least_significant_bits()
-        )
-        config += f"""
-[[kafka.topology.bindings]]
-logical_name = "{name}"
-physical_name = "{name}.g2"
-topic_id = "{topic_id}"
-"""
-
-    return config
-
-
-@pytest.fixture
-async def transport_group(
-    kafka: str,
-    schema_registry: str,
-    config_path: Path,
-    queue_request: AsyncContainer,
-    clear_kafka_credentials: None,
-) -> str:
-    group = str(uuid4())
-    config_path.write_text(
-        config_path.read_text()
-        + f"""
-[logging]
-[kafka]
-security_protocol = "PLAINTEXT"
-bootstrap_servers = ["{kafka}"]
-group_id = "{group}"
-[schema_registry]
-url = "{schema_registry}"
-"""
-    )
-    admin = AIOKafkaAdminClient(bootstrap_servers=kafka)
-    try:
-        await admin.start()
-        existing = await admin.list_topics()
-        topics = [
-            NewTopic(name + ".g2", 1, 1)
-            for name in (
-                *_INCOMING,
-                *_OUTGOING,
-            )
-            if name + ".g2" not in existing
-        ]
-        if topics:
-            await admin.create_topics(topics)
-    finally:
-        await admin.close()
-
-    return group
-
-
-@pytest.fixture
-async def incoming_group(transport_group: str, config_path: Path, kafka: str) -> str:
-    config_path.write_text(
-        config_path.read_text() + await asyncio.to_thread(_bindings, kafka, _INCOMING)
-    )
-    return transport_group
-
-
-@pytest.fixture
-async def outgoing_group(transport_group: str, config_path: Path, kafka: str) -> str:
-    config_path.write_text(
-        config_path.read_text() + await asyncio.to_thread(_bindings, kafka, _OUTGOING)
-    )
-    return transport_group
 
 
 async def test_consumer_persists_before_ack(

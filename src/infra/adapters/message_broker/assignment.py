@@ -55,7 +55,28 @@ class KafkaAssignment:
 
         return generation
 
-    def check(self, generation: int) -> None:
+    async def revalidate(self, generation: int) -> None:
+        self.check(generation)
+
+        try:
+            await self._routes.verify(self._metadata)
+
+        except Exception:
+            with self._lock:
+                if self._verified == generation:
+                    self._verified = None
+
+            raise
+
+        self.check(generation)
+
+    def check(
+        self, generation: int, *, partition: tuple[str, int] | None = None
+    ) -> None:
         with self._lock:
-            if self._generation != generation or self._verified != generation:
+            if (
+                self._generation != generation
+                or self._verified != generation
+                or (partition is not None and partition not in self._partitions)
+            ):
                 raise KafkaTopologyMismatchException()

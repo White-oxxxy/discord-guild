@@ -1,3 +1,4 @@
+from dataclasses import replace
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID
 
@@ -10,10 +11,19 @@ from src.infra.adapters.inbox_outbox.convertors.contracts import (
 from src.infra.adapters.inbox_outbox.exception.integration import (
     IntegrationEventNotRegisteredException,
 )
-from src.infra.adapters.message_broker.exception import InvalidKafkaHeadersException
+from src.infra.adapters.message_broker.exception import (
+    InvalidKafkaHeadersException,
+    InvalidKafkaRecordException,
+)
 from src.infra.adapters.message_broker.headers import (
     CollectorHeaders,
     CollectorHeadersValidator,
+)
+from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildMemberObservedIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.history_coverage import (
+    CollectionCoverageChangedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
 from src.infra.adapters.message_broker.record_decoder import CollectorRecordDecoder
@@ -118,3 +128,61 @@ async def test_unknown_contract_does_not_expose_raw_header() -> None:
 
     assert "private" not in error.value.message
     registry.decode.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "guild,position",
+    [("invalid", 1), ("11", 0), ("11", -1), ("11", 2**64), ("11", True)],
+)
+async def test_unverified_directory_boundary_cannot_select_a_guild(
+    member_observed: GuildMemberObservedIntegrationEvent, guild: str, position: int
+) -> None:
+    event = replace(
+        member_observed,
+        event_id=UUID(_HEADERS["event_id"].decode()),
+        guild_id=guild,
+        stream_position=position,
+    )
+    registry = AsyncMock(spec=SchemaRegistryCodec)
+    registry.decode.return_value = event
+    router = Mock(spec=KafkaEventRouter)
+    decoder = CollectorRecordDecoder(
+        _contracts=create_integration_event_type_map(),
+        _router=router,
+        _codec=registry,
+        _headers=CollectorHeadersValidator(),
+        _routes=Mock(),
+    )
+    message = Message("topic", 0, 0, b"key", b"body", list(_HEADERS.items()))
+
+    with pytest.raises(InvalidKafkaRecordException):
+        await decoder.decode(message)
+
+    router.route.assert_not_called()
+
+
+async def test_zero_coverage_checkpoint_does_not_require_a_directory_position(
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+) -> None:
+    router = KafkaEventRouter()
+    topic, key = router.route(coverage_changed)
+    routes = Mock()
+    routes.logical.return_value = topic
+    registry = AsyncMock(spec=SchemaRegistryCodec)
+    registry.decode.return_value = coverage_changed
+    decoder = CollectorRecordDecoder(
+        _contracts=create_integration_event_type_map(),
+        _router=router,
+        _codec=registry,
+        _headers=CollectorHeadersValidator(),
+        _routes=routes,
+    )
+    headers = {
+        **_HEADERS,
+        "event_type": coverage_changed.event_type.encode(),
+        "event_id": str(coverage_changed.event_id).encode(),
+    }
+    message = Message(topic, 0, 0, key.encode(), b"body", list(headers.items()))
+
+    assert coverage_changed.stream_position == 0
+    assert await decoder.decode(message) == coverage_changed
