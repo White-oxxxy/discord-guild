@@ -1,4 +1,5 @@
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -6,9 +7,41 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import DBAPIError
 
+from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.adapters.barrier_resolution import (
+    SQLAlchemyBarrierResolutionAdapter,
+)
+from src.infra.adapters.inbox_outbox.exception.review import (
+    BarrierReviewDeniedException,
+)
+from src.infra.adapters.inbox_outbox.ports.review import (
+    BarrierResolution,
+    BarrierReviewAuthorizer,
+    BarrierReviewReader,
+)
+from src.infra.adapters.inbox_outbox.review.types import (
+    BarrierResolutionOutcome,
+    BarrierReviewReason,
+    ConfirmBarrierReview,
+)
+from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    GuildRoleObservedIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.history_coverage import (
+    CollectionCoverageChangedIntegrationEvent,
+)
 from src.infra.db.models.quarantine import InboxBarrierResolutionModel
-from tests.factories.barrier_review import confirm_review, snapshot_review
+from tests.factories.barrier_review import (
+    confirm_review,
+    review_access,
+    snapshot_review,
+)
+from tests.factories.barrier_setup import (
+    admit_duplicate_checkpoint,
+    admit_role_snapshot,
+)
 from tests.fixtures.barrier_review_access import ReviewDatabase
+from tests.ioc.database import engine_provider
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -38,6 +71,89 @@ async def test_review_connections_have_distinct_identities(
         await connection.exec_driver_sql(
             "SELECT payload FROM public.kafka_quarantine LIMIT 1"
         )
+
+
+async def _check_revoked_insert(
+    database: ReviewDatabase,
+    resolution: BarrierResolution,
+    request: ConfirmBarrierReview,
+) -> None:
+    async with database.owner.begin() as connection:
+        await connection.exec_driver_sql(
+            "REVOKE INSERT ON TABLE public.inbox_barrier_resolutions FROM guild_review_executor"
+        )
+
+    try:
+        with pytest.raises(DBAPIError, check=_insufficient_privilege):
+            await resolution.confirm(request)
+
+    finally:
+        async with database.owner.begin() as connection:
+            await connection.exec_driver_sql(
+                "GRANT INSERT ON TABLE public.inbox_barrier_resolutions TO guild_review_executor"
+            )
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [BarrierReviewReason.LEGACY_SNAPSHOT, BarrierReviewReason.DUPLICATE_CHECKPOINT],
+)
+async def test_executor_confirms_only_an_approved_case_with_a_durable_audit(
+    review_database: ReviewDatabase,
+    role_observed: GuildRoleObservedIntegrationEvent,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+    reason: BarrierReviewReason,
+) -> None:
+    async with (
+        create_container(engine_provider(review_database.owner)) as app,
+        app() as scope,
+    ):
+        if reason is BarrierReviewReason.LEGACY_SNAPSHOT:
+            barrier_id = await admit_role_snapshot(scope, role_observed)
+        else:
+            barrier_id = await admit_duplicate_checkpoint(
+                scope, coverage_changed, offset=1
+            )
+
+    async with (
+        create_container(engine_provider(review_database.executor)) as executor,
+        executor() as scope,
+    ):
+        reader = await scope.get(BarrierReviewReader)
+        review = await reader.get(barrier_id)
+        assert review is not None and review.reason is reason
+        request = confirm_review(review)
+        adapter = await scope.get(BarrierResolution)
+        assert isinstance(adapter, SQLAlchemyBarrierResolutionAdapter)
+
+        with pytest.raises(BarrierReviewDeniedException):
+            await adapter.confirm(request)
+
+        access = review_access(request)
+        authorizer = AsyncMock(spec=BarrierReviewAuthorizer)
+        authorizer.authorize.return_value = access
+        trusted = replace(adapter, _authorizer=authorizer)
+
+        with pytest.raises(BarrierReviewDeniedException):
+            await trusted.confirm(replace(request, case_id=uuid4()))
+
+        await _check_revoked_insert(review_database, trusted, request)
+        assert await reader.get(barrier_id) == review
+
+        assert await trusted.confirm(request) is BarrierResolutionOutcome.RELEASED
+        assert (
+            await trusted.confirm(request) is BarrierResolutionOutcome.ALREADY_RELEASED
+        )
+        assert await reader.get(barrier_id) is None
+
+    audit = InboxBarrierResolutionModel
+    query = select(audit.request_id, audit.case_id, audit.operator_id).where(
+        audit.barrier_id == barrier_id
+    )
+
+    async with review_database.auditor.connect() as connection:
+        decision = (await connection.execute(query)).one()
+        assert decision == (request.request_id, request.case_id, access.principal_id)
 
 
 async def test_only_executor_can_append_and_both_review_roles_can_read(

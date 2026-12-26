@@ -10,6 +10,9 @@ from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
 from src.infra.adapters.inbox_outbox.adapters.barrier_reader import (
     SQLAlchemyBarrierPageReader,
 )
+from src.infra.adapters.inbox_outbox.adapters.barrier_resolution import (
+    SQLAlchemyBarrierResolutionAdapter,
+)
 from src.infra.adapters.inbox_outbox.adapters.barrier_review import (
     SQLAlchemyBarrierReviewReader,
 )
@@ -41,6 +44,8 @@ from src.infra.adapters.inbox_outbox.ports.quarantine import (
     Quarantine,
 )
 from src.infra.adapters.inbox_outbox.ports.review import (
+    BarrierResolution,
+    BarrierReviewAuthorizer,
     BarrierReviewReader,
 )
 from src.infra.adapters.inbox_outbox.processors.barriers import (
@@ -56,6 +61,9 @@ from src.infra.adapters.inbox_outbox.processors.resilient import (
     ResilientInboxProcessor,
 )
 from src.infra.adapters.inbox_outbox.processors.review import RejectedCommandReview
+from src.infra.adapters.inbox_outbox.review.authorization import (
+    DisabledBarrierReviewAuthorizer,
+)
 from src.infra.adapters.inbox_outbox.review.inspector import BarrierInspector
 from src.infra.adapters.metrics.inbox import InboxMetrics
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
@@ -104,6 +112,16 @@ class InboxOutboxProvider(Provider):
     barrier_inspector = provide(BarrierInspector, scope=Scope.APP)
     barrier_review = provide(
         SQLAlchemyBarrierReviewReader, provides=BarrierReviewReader, scope=Scope.APP
+    )
+    barrier_authorizer = provide(
+        DisabledBarrierReviewAuthorizer,
+        provides=BarrierReviewAuthorizer,
+        scope=Scope.REQUEST,
+    )
+    barrier_resolution = provide(
+        SQLAlchemyBarrierResolutionAdapter,
+        provides=BarrierResolution,
+        scope=Scope.REQUEST,
     )
 
     coverage_release = provide(
