@@ -22,6 +22,18 @@ class KafkaSecuritySettings:
     slots=True,
     kw_only=True,
 )
+class QuarantineRetrySettings:
+    poll_interval_seconds: int = 10
+    max_attempts: int = 5
+    initial_delay_seconds: int = 30
+    max_delay_seconds: int = 300
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
 class KafkaSettings(KafkaSecuritySettings):
     bootstrap_servers: tuple[str, ...]
     topology: KafkaTopologyConfig | None = None
@@ -34,6 +46,7 @@ class KafkaSettings(KafkaSecuritySettings):
     partitioner: str = "consistent_random"
     enable_idempotence: bool = True
     acks: Literal[0, 1, -1, "all"] = "all"
+    quarantine: QuarantineRetrySettings = field(default_factory=QuarantineRetrySettings)
 
 
 @dataclass(

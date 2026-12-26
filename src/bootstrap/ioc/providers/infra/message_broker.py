@@ -14,14 +14,17 @@ from src.infra.adapters.message_broker.factory import (
     SchemaRegistryClientFactory,
 )
 from src.infra.adapters.message_broker.headers import CollectorHeadersValidator
+from src.infra.adapters.message_broker.intake import QuarantineIntake
 from src.infra.adapters.message_broker.port import MessageBroker
 from src.infra.adapters.message_broker.producer import GuildKafkaProducer
+from src.infra.adapters.message_broker.quarantine import QuarantineRetryPolicy
 from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
 from src.infra.adapters.message_broker.record_decoder import CollectorRecordDecoder
 from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
 from src.infra.adapters.message_broker.settings import (
     KafkaSettings,
+    QuarantineRetrySettings,
     SchemaRegistrySettings,
 )
 from src.infra.adapters.message_broker.topology import (
@@ -95,7 +98,13 @@ class ConsumerProvider(Provider):
     headers = provide(CollectorHeadersValidator, scope=Scope.APP)
     decoder = provide(CollectorRecordDecoder, scope=Scope.APP)
     record_codec = provide(KafkaRecordCodec, scope=Scope.APP)
+    intake = provide(QuarantineIntake, scope=Scope.REQUEST)
     consumer = provide(CollectorConsumer, scope=Scope.REQUEST)
+    retry_policy = provide(QuarantineRetryPolicy, scope=Scope.APP)
+
+    @provide(scope=Scope.APP)
+    def retry_settings(self, settings: KafkaSettings) -> QuarantineRetrySettings:
+        return settings.quarantine
 
 
 class OutboxProvider(Provider):

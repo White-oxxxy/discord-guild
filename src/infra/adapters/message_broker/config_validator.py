@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 from src.infra.adapters.message_broker.settings import (
     KafkaSecuritySettings,
     KafkaSettings,
+    QuarantineRetrySettings,
     SchemaRegistrySettings,
 )
 from src.infra.exception import ConfigError
@@ -82,6 +83,31 @@ class KafkaSecurityConfigValidator:
             raise ConfigError("Invalid Kafka CA file") from None
 
 
+class QuarantineRetryConfigValidator:
+    @staticmethod
+    def validate(settings: QuarantineRetrySettings) -> None:
+        if (
+            type(settings.poll_interval_seconds) is not int
+            or settings.poll_interval_seconds < 1
+        ):
+            raise ConfigError("Invalid kafka.quarantine.poll_interval_seconds")
+
+        if type(settings.max_attempts) is not int or settings.max_attempts < 1:
+            raise ConfigError("Invalid kafka.quarantine.max_attempts")
+
+        if (
+            type(settings.initial_delay_seconds) is not int
+            or settings.initial_delay_seconds < 1
+        ):
+            raise ConfigError("Invalid kafka.quarantine.initial_delay_seconds")
+
+        if (
+            type(settings.max_delay_seconds) is not int
+            or settings.max_delay_seconds < settings.initial_delay_seconds
+        ):
+            raise ConfigError("Invalid kafka.quarantine.max_delay_seconds")
+
+
 class KafkaConfigValidator:
     @staticmethod
     def validate(settings: KafkaSettings) -> None:
@@ -102,6 +128,7 @@ class KafkaConfigValidator:
 
         validate_bootstrap_servers(settings.bootstrap_servers, section="kafka")
         KafkaSecurityConfigValidator.validate(settings)
+        QuarantineRetryConfigValidator.validate(settings.quarantine)
 
         if settings.partitioner not in ("consistent", "consistent_random"):
             raise ConfigError("Kafka partitioner must use CRC32")

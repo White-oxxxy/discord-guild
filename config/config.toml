@@ -36,6 +36,12 @@ enable_idempotence = true
 acks = "all"
 security_protocol = "PLAINTEXT"
 
+[kafka.quarantine]
+poll_interval_seconds = 10
+max_attempts = 5
+initial_delay_seconds = 30
+max_delay_seconds = 300
+
 [schema_registry]
 url = "http://127.0.0.1:8081"
 auto_register = false
