@@ -3,17 +3,22 @@ import logging
 import signal
 from typing import Literal
 
+from asyncpg import PostgresError
 from dishka import AsyncContainer
+from sqlalchemy.exc import SQLAlchemyError
 
 from src.bootstrap.consumer import start_consumer
 from src.bootstrap.ioc.container import create_container
+from src.bootstrap.quarantine import run_quarantine
 from src.infra.adapters.inbox_outbox.processors.outbox import OutboxProcessor
 from src.infra.adapters.log.config import LoggingConfig
+from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.main import configure_logging
 from src.infra.adapters.message_broker.exception import KafkaTopologyMismatchException
 from src.infra.adapters.message_broker.port import MessageBroker
 from src.infra.adapters.message_broker.settings import KafkaSettings
 from src.infra.adapters.message_broker.topology import KafkaMetadataAdapter, KafkaRoutes
+from src.infra.exception import InfraException
 
 logger = logging.getLogger(__name__)
 
@@ -41,11 +46,17 @@ async def run_outbox(app: AsyncContainer, stop: asyncio.Event) -> None:
                 continue
 
             delay = settings.idle_interval_ms
+
         except KafkaTopologyMismatchException:
             raise
-        except Exception:
+
+        except (InfraException, SQLAlchemyError, PostgresError, OSError) as error:
             refresh_at = 0
-            logger.exception("Outbox publication failed")
+            logger.exception(
+                "Outbox publication failed",
+                exc_info=False,
+                extra={"log_type": LogType.DEV, "error_type": type(error).__name__},
+            )
             delay = settings.error_interval_ms
 
         try:
@@ -66,7 +77,7 @@ async def main(process: Literal["consumer", "outbox"]) -> None:
         try:
             if process == "consumer":
                 await start_consumer(app)
-                await stop.wait()
+                await run_quarantine(app, stop)
             else:
                 await run_outbox(app, stop)
         finally:

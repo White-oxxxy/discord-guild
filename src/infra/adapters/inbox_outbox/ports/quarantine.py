@@ -9,6 +9,8 @@ from src.infra.adapters.inbox_outbox.quarantine import (
     CoverageBarrierCandidate,
     KafkaRecord,
     ProcessingBarrier,
+    QuarantineCandidate,
+    QuarantineCursor,
     QuarantineDecision,
     QuarantineEntry,
 )
@@ -18,6 +20,13 @@ from src.infra.adapters.message_broker.integration_events.base import (
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
+
+
+class QuarantineReader(ABC):
+    @abstractmethod
+    async def read_next(
+        self, *, cursor: QuarantineCursor | None
+    ) -> QuarantineCandidate | None: ...
 
 
 class BarrierPageReader(ABC):

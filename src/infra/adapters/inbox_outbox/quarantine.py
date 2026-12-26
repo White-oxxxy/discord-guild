@@ -80,6 +80,38 @@ class QuarantineEntry(QuarantineDecision):
     slots=True,
     kw_only=True,
 )
+class QuarantineSource:
+    cluster_id: str
+    consumer_group: str
+    topics: tuple[tuple[str, str], ...]
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class QuarantineCursor:
+    next_attempt_at: datetime
+    id: UUID
+    through: datetime
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class QuarantineCandidate:
+    entry: QuarantineEntry
+    cursor: QuarantineCursor
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
 class BarrierCursor:
     after: UUID
     through: UUID

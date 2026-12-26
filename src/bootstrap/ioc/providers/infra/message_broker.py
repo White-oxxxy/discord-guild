@@ -4,7 +4,13 @@ from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
 from dishka import Provider, Scope, provide
 from faststream.confluent import KafkaBroker
 
+from src.infra.adapters.inbox_outbox.adapters.quarantine_reader import (
+    SQLAlchemyQuarantineReader,
+)
+from src.infra.adapters.inbox_outbox.ports.quarantine import QuarantineReader
 from src.infra.adapters.inbox_outbox.processors.outbox import OutboxProcessor
+from src.infra.adapters.inbox_outbox.processors.quarantine import QuarantineProcessor
+from src.infra.adapters.inbox_outbox.quarantine import QuarantineSource
 from src.infra.adapters.message_broker.adapter import FastStreamKafkaAdapter
 from src.infra.adapters.message_broker.assignment import KafkaAssignment
 from src.infra.adapters.message_broker.consumer import CollectorConsumer
@@ -101,10 +107,22 @@ class ConsumerProvider(Provider):
     intake = provide(QuarantineIntake, scope=Scope.REQUEST)
     consumer = provide(CollectorConsumer, scope=Scope.REQUEST)
     retry_policy = provide(QuarantineRetryPolicy, scope=Scope.APP)
+    reader = provide(
+        SQLAlchemyQuarantineReader, provides=QuarantineReader, scope=Scope.APP
+    )
+    quarantine = provide(QuarantineProcessor, scope=Scope.REQUEST)
 
     @provide(scope=Scope.APP)
     def retry_settings(self, settings: KafkaSettings) -> QuarantineRetrySettings:
         return settings.quarantine
+
+    @provide(scope=Scope.APP)
+    def source(self, settings: KafkaSettings, routes: KafkaRoutes) -> QuarantineSource:
+        return QuarantineSource(
+            cluster_id=routes.cluster_id,
+            consumer_group=settings.group_id,
+            topics=routes.topic_ids,
+        )
 
 
 class OutboxProvider(Provider):
