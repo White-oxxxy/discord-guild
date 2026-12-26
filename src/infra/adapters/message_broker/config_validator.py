@@ -1,12 +1,85 @@
 import ssl
+from pathlib import Path
 from urllib.parse import urlsplit
 
-from src.infra.adapters.kafka.config_validator import KafkaSecurityConfigValidator
 from src.infra.adapters.message_broker.settings import (
+    KafkaSecuritySettings,
     KafkaSettings,
     SchemaRegistrySettings,
 )
 from src.infra.exception import ConfigError
+
+
+def validate_bootstrap_servers(servers: tuple[str, ...], *, section: str) -> None:
+    if not servers:
+        raise ConfigError(f"Missing {section}.bootstrap_servers")
+
+    for server in servers:
+        try:
+            address = urlsplit(f"//{server}")
+            port = address.port
+
+        except ValueError:
+            raise ConfigError(f"Invalid {section}.bootstrap_servers") from None
+
+        if (
+            not address.hostname
+            or not port
+            or address.username is not None
+            or address.netloc != server
+            or "," in server
+            or any(c.isspace() for c in server)
+        ):
+            raise ConfigError(f"Invalid {section}.bootstrap_servers")
+
+
+class KafkaSecurityConfigValidator:
+    @staticmethod
+    def validate(settings: KafkaSecuritySettings) -> None:
+        if bool(settings.sasl_username) != bool(settings.sasl_password):
+            raise ConfigError("Set both KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD")
+
+        if settings.security_protocol == "PLAINTEXT":
+            if any(
+                value is not None
+                for value in (
+                    settings.sasl_username,
+                    settings.sasl_password,
+                    settings.sasl_mechanism,
+                    settings.ssl_ca_location,
+                )
+            ):
+                raise ConfigError(
+                    "PLAINTEXT cannot use Kafka credentials or TLS options"
+                )
+
+            return
+
+        if (
+            settings.security_protocol != "SASL_SSL"
+            or settings.sasl_mechanism != "SCRAM-SHA-512"
+        ):
+            raise ConfigError("Kafka requires SASL_SSL with SCRAM-SHA-512")
+
+        if not (
+            settings.sasl_username
+            and settings.sasl_username.strip()
+            and settings.sasl_password
+            and settings.sasl_password.strip()
+        ):
+            raise ConfigError("Set both KAFKA_SASL_USERNAME and KAFKA_SASL_PASSWORD")
+
+        if not settings.ssl_ca_location:
+            raise ConfigError("Missing Kafka ssl_ca_location")
+
+        try:
+            if not Path(settings.ssl_ca_location).is_file():
+                raise ConfigError("Missing Kafka CA file")
+
+            ssl.create_default_context(cafile=settings.ssl_ca_location)
+
+        except (OSError, ValueError):
+            raise ConfigError("Invalid Kafka CA file") from None
 
 
 class KafkaConfigValidator:
@@ -20,36 +93,22 @@ class KafkaConfigValidator:
 
         if not settings.client_id.strip():
             raise ConfigError("Invalid kafka.client_id")
+
         if not settings.group_id.strip():
             raise ConfigError("Invalid kafka.group_id")
 
         if settings.idle_interval_ms <= 0 or settings.error_interval_ms <= 0:
             raise ConfigError("Kafka intervals must be positive")
 
-        if not settings.bootstrap_servers:
-            raise ConfigError("Missing kafka.bootstrap_servers")
-        for server in settings.bootstrap_servers:
-            try:
-                address = urlsplit(f"//{server}")
-                port = address.port
-            except ValueError:
-                raise ConfigError("Invalid kafka.bootstrap_servers") from None
-            if (
-                not address.hostname
-                or not port
-                or address.username is not None
-                or address.netloc != server
-                or "," in server
-                or any(c.isspace() for c in server)
-            ):
-                raise ConfigError("Invalid kafka.bootstrap_servers")
-
+        validate_bootstrap_servers(settings.bootstrap_servers, section="kafka")
         KafkaSecurityConfigValidator.validate(settings)
 
         if settings.partitioner not in ("consistent", "consistent_random"):
             raise ConfigError("Kafka partitioner must use CRC32")
+
         if not settings.enable_idempotence:
             raise ConfigError("Kafka requires enable_idempotence")
+
         if settings.acks not in ("all", -1):
             raise ConfigError("Kafka requires acks=all")
 

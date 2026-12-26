@@ -1,10 +1,12 @@
 import re
-from urllib.parse import urlsplit
 
 from src.infra.adapters.circuit_breaker.config_validator import (
     CircuitBreakerConfigValidator,
 )
-from src.infra.adapters.kafka.config_validator import KafkaSecurityConfigValidator
+from src.infra.adapters.message_broker.config_validator import (
+    KafkaSecurityConfigValidator,
+    validate_bootstrap_servers,
+)
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
     SignalSenderSettings,
@@ -23,27 +25,7 @@ class TaskiqKafkaConfigValidator:
         if not settings.group_id.strip():
             raise ConfigError("Invalid taskiq.group_id")
 
-        if not settings.bootstrap_servers:
-            raise ConfigError("Missing taskiq.bootstrap_servers")
-
-        for server in settings.bootstrap_servers:
-            try:
-                address = urlsplit(f"//{server}")
-                port = address.port
-
-            except ValueError:
-                raise ConfigError("Invalid taskiq.bootstrap_servers") from None
-
-            if (
-                not address.hostname
-                or not port
-                or address.username is not None
-                or address.netloc != server
-                or "," in server
-                or any(c.isspace() for c in server)
-            ):
-                raise ConfigError("Invalid taskiq.bootstrap_servers")
-
+        validate_bootstrap_servers(settings.bootstrap_servers, section="taskiq")
         KafkaSecurityConfigValidator.validate(settings)
 
         if settings.auto_commit_interval_ms <= 0:

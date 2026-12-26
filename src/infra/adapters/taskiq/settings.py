@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from src.infra.adapters.circuit_breaker.settings import CircuitBreakerSettings
-from src.infra.adapters.kafka.settings import KafkaSecuritySettings
+from src.infra.adapters.message_broker.settings import KafkaSecuritySettings
 
 
 @dataclass(

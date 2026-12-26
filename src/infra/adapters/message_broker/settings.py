@@ -3,7 +3,18 @@ from typing import Literal
 
 from discord_python_common.kafka import KafkaTopologyConfig
 
-from src.infra.adapters.kafka.settings import KafkaSecuritySettings
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class KafkaSecuritySettings:
+    security_protocol: Literal["PLAINTEXT", "SASL_SSL"]
+    sasl_mechanism: Literal["SCRAM-SHA-512"] | None = None
+    ssl_ca_location: str | None = None
+    sasl_username: str | None = field(default=None, repr=False)
+    sasl_password: str | None = field(default=None, repr=False)
 
 
 @dataclass(
