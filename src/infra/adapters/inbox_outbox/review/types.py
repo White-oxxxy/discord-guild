@@ -57,3 +57,30 @@ class ConfirmBarrierReview:
     request_id: UUID
     case_id: UUID
     expected: BarrierReview
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class BarrierReviewGrant:
+    operator_id: UUID
+    confirmation: ConfirmBarrierReview = field(repr=False)
+    valid_from: datetime
+    expires_at: datetime
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class BarrierReviewAccess:
+    principal_id: UUID
+    grant: BarrierReviewGrant = field(repr=False)
+
+
+class BarrierResolutionOutcome(StrEnum):
+    RELEASED = "released"
+    ALREADY_RELEASED = "already_released"
