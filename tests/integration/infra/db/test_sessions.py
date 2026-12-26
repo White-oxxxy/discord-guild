@@ -101,3 +101,33 @@ async def test_command_reader_sees_uncommitted_projection(
         await manager.flush()
 
         assert await reader.applied_position("42") == 5
+
+
+async def test_page_isolation_is_independent_of_projection_reads(
+    queue_request: AsyncContainer,
+    migration_engine: AsyncEngine,
+) -> None:
+    settings = await queue_request.get(CockroachSettings)
+    factory = CockroachSessionFactory(
+        _settings=replace(
+            settings,
+            read_isolation_level="READ COMMITTED",
+            inbox_page_isolation_level="SERIALIZABLE",
+        ),
+    )
+    pages = factory.create_inbox_page_sessionmaker(migration_engine)
+    projections = factory.create_read_sessionmaker(migration_engine)
+
+    async with pages.begin() as page:
+        connection = await page.connection()
+        driver = (await connection.get_raw_connection()).driver_connection
+
+        assert await connection.get_isolation_level() == "SERIALIZABLE"
+        assert await page.scalar(text("SHOW transaction_read_only")) == "on"
+
+    async with projections.begin() as projection:
+        connection = await projection.connection()
+
+        assert (await connection.get_raw_connection()).driver_connection is driver
+        assert await connection.get_isolation_level() == "READ COMMITTED"
+        assert await projection.scalar(text("SHOW transaction_read_only")) == "on"

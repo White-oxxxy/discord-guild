@@ -85,9 +85,19 @@ class CockroachSessionFactory:
         self,
         engine: AsyncEngine,
     ) -> async_sessionmaker[ReadSession]:
+        return self._read_sessions(engine, self._settings.read_isolation_level)
+
+    def create_inbox_page_sessionmaker(
+        self, engine: AsyncEngine
+    ) -> async_sessionmaker[ReadSession]:
+        return self._read_sessions(engine, self._settings.inbox_page_isolation_level)
+
+    def _read_sessions(
+        self, engine: AsyncEngine, isolation: str
+    ) -> async_sessionmaker[ReadSession]:
         return async_sessionmaker(
             engine.execution_options(
-                isolation_level=self._settings.read_isolation_level,
+                isolation_level=isolation,
                 postgresql_readonly=True,
             ),
             class_=ReadSession,

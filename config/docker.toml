@@ -16,6 +16,7 @@ pool_pre_ping = true
 hide_parameters = true
 expire_on_commit = false
 read_isolation_level = "SERIALIZABLE"
+inbox_page_isolation_level = "READ COMMITTED"
 
 [cockroach.retry]
 max_attempts = 4

@@ -31,5 +31,6 @@ class CockroachSettings:
     hide_parameters: bool = True
     expire_on_commit: bool = False
     read_isolation_level: str = "SERIALIZABLE"
+    inbox_page_isolation_level: str = "READ COMMITTED"
     retry: TransactionRetrySettings = field(default_factory=TransactionRetrySettings)
     password: str | None = field(default=None, repr=False)

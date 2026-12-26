@@ -99,6 +99,7 @@ def test_logging_validator_runs_on_load(
         ("connect_timeout_seconds", "-1"),
         ("command_timeout_seconds", "0"),
         ("read_isolation_level", '"READ UNCOMMITTED"'),
+        ("inbox_page_isolation_level", '"READ UNCOMMITTED"'),
         ("retry.max_attempts", "0"),
         ("retry.initial_delay_ms", "0"),
         ("retry.max_delay_ms", "24"),
@@ -154,3 +155,4 @@ def test_read_isolation_level(config_path: Path, option: str, expected: str) -> 
     settings = load_config(CockroachSettings, "cockroach", config_path)
 
     assert settings.read_isolation_level == expected
+    assert settings.inbox_page_isolation_level == "READ COMMITTED"
