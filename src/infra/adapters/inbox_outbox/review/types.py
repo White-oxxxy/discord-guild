@@ -46,3 +46,14 @@ class BarrierReview:
     original_command_id: UUID | None = None
     fact_id: UUID | None = None
     message_sha256: str | None = field(default=None, repr=False)
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class ConfirmBarrierReview:
+    request_id: UUID
+    case_id: UUID
+    expected: BarrierReview

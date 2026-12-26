@@ -150,6 +150,11 @@ async def test_autogenerate_and_revert_migration(
     await asyncio.to_thread(command.downgrade, config, "-1")
 
     async with migration_engine.connect() as connection:
+        view = await connection.exec_driver_sql(
+            "SELECT * FROM public.inbox_review_quarantine LIMIT 0"
+        )
+        assert tuple(view.keys()) == ("id", "version", "status", "admitted_event_id")
+
         rows = await connection.exec_driver_sql(
             "SELECT id, created_at FROM migration_probe"
         )

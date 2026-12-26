@@ -10,6 +10,15 @@ from sqlalchemy_cockroachdb.asyncpg import CockroachDBDialect_asyncpg
 class MigrationDialect(CockroachDBDialect_asyncpg):
     supports_statement_cache = True
 
+    def get_table_names(self, conn, schema=None, **kw) -> list[str]:
+        tables = sa.text(
+            "SELECT table_name FROM information_schema.tables "
+            "WHERE table_schema = :schema AND table_type = 'BASE TABLE'"
+        )
+        namespace = schema or self.default_schema_name
+
+        return list(conn.scalars(tables, {"schema": namespace}))
+
     def get_multi_table_options(self, *args, **kwargs):
         options = dict(super().get_multi_table_options(*args, **kwargs))
 

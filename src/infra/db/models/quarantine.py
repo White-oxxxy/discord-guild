@@ -2,13 +2,20 @@ from decimal import Decimal
 from uuid import UUID
 
 from sqlalchemy import (
+    DDL,
+    BigInteger,
     CheckConstraint,
     Enum,
     ForeignKey,
     Index,
     Numeric,
+    String,
     UniqueConstraint,
+    Uuid,
+    column,
+    event,
     func,
+    table,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column
@@ -80,6 +87,30 @@ class KafkaQuarantineModel(TimedBaseModel):
     )
 
 
+review_quarantine = table(
+    "inbox_review_quarantine",
+    column("id", Uuid),
+    column("version", BigInteger),
+    column("status", String),
+    column("admitted_event_id", Uuid),
+    schema="public",
+)
+
+event.listen(
+    KafkaQuarantineModel.__table__,
+    "after_create",
+    DDL(
+        "CREATE VIEW public.inbox_review_quarantine AS "
+        "SELECT id, version, status, admitted_event_id FROM public.kafka_quarantine"
+    ),
+)
+event.listen(
+    KafkaQuarantineModel.__table__,
+    "before_drop",
+    DDL("DROP VIEW public.inbox_review_quarantine"),
+)
+
+
 class InboxProcessingBarrierModel(BaseModel):
     __tablename__ = "inbox_processing_barriers"
 
@@ -130,4 +161,48 @@ class InboxProcessingBarrierModel(BaseModel):
             "scope_key",
             name="uq_inbox_barrier_target",
         ),
+    )
+
+
+class InboxBarrierResolutionModel(BaseModel):
+    __tablename__ = "inbox_barrier_resolutions"
+
+    request_id: Mapped[UUID] = mapped_column(primary_key=True)
+    case_id: Mapped[UUID]
+    operator_id: Mapped[UUID]
+    recorded_at: Mapped[Timestamp] = mapped_column(server_default=func.now())
+
+    barrier_id: Mapped[UUID]
+    quarantine_id: Mapped[UUID]
+    quarantine_version: Mapped[Int64]
+    scope: Mapped[str]
+    reason: Mapped[str]
+    guild_id: Mapped[str]
+    stream_position: Mapped[Decimal] = mapped_column(Numeric(20, 0))
+
+    event_id: Mapped[UUID]
+    command_id: Mapped[UUID]
+    processed_at: Mapped[Timestamp]
+    evidence_id: Mapped[UUID | None]
+    evidence_fact_id: Mapped[UUID | None]
+    message_sha256: Mapped[str]
+    original_event_id: Mapped[UUID]
+    original_command_id: Mapped[UUID]
+    fact_id: Mapped[UUID]
+
+    __table_args__ = (
+        CheckConstraint(
+            "quarantine_version >= 0 AND trim(guild_id) <> '' "
+            "AND length(message_sha256) = 64 "
+            "AND stream_position BETWEEN 0 AND 18446744073709551615 "
+            "AND original_event_id <> event_id AND original_command_id <> command_id "
+            "AND (evidence_id IS NULL) = (evidence_fact_id IS NULL)",
+            name="ck_barrier_resolution_identity",
+        ),
+        CheckConstraint(
+            "(scope = 'guild' AND reason = 'legacy_snapshot' AND stream_position > 0) "
+            "OR (scope = 'partition' AND reason = 'duplicate_checkpoint' AND evidence_id IS NULL)",
+            name="ck_barrier_resolution_target",
+        ),
+        UniqueConstraint("barrier_id", name="uq_barrier_resolution_barrier"),
     )
