@@ -10,6 +10,12 @@ class QuarantineStatus(StrEnum):
     ADMITTED = "admitted"
 
 
+class BarrierReleaseOutcome(StrEnum):
+    RELEASED = "released"
+    ABSENT = "absent"
+    UNCONFIRMED = "unconfirmed"
+
+
 class BarrierScope(StrEnum):
     GUILD = "guild"
     PARTITION = "partition"
@@ -42,6 +48,7 @@ class ProcessingBarrier:
     scope: BarrierScope
     guild_id: str | None = None
     first_blocked_position: int | None = None
+    awaiting_route: bool = False
 
 
 @dataclass(
@@ -49,12 +56,20 @@ class ProcessingBarrier:
     slots=True,
     kw_only=True,
 )
-class QuarantineEntry:
+class QuarantineDecision:
     id: UUID
+    status: QuarantineStatus
+    version: int
+    admitted_event_id: UUID | None
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class QuarantineEntry(QuarantineDecision):
     record: KafkaRecord
     error_code: str
-    status: QuarantineStatus
     attempts: int
-    version: int
     next_attempt_at: datetime | None
-    admitted_event_id: UUID | None

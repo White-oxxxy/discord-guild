@@ -2,11 +2,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import override
 
-from sqlalchemy import ColumnElement, Subquery, func, select, tuple_
+from sqlalchemy import ColumnElement, Subquery, func, select, tuple_, union_all
 from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
+from src.infra.adapters.inbox_outbox.adapters.barrier import InboxBarrierQuery
 from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidate,
     InboxCandidateCursor,
@@ -22,7 +23,7 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.session import ReadSession
 
 
-def _has_deferred_predecessor() -> ColumnElement[bool]:
+def has_deferred_predecessor() -> ColumnElement[bool]:
     delivery = InboxDeliveryModel
     deferred = aliased(delivery)
     blocked = select(deferred.id).where(
@@ -40,7 +41,10 @@ def _has_deferred_predecessor() -> ColumnElement[bool]:
 
 
 def _heads(
-    subscription: InboxSubscription, excluded: Sequence[InboxCandidate]
+    subscription: InboxSubscription,
+    excluded: Sequence[InboxCandidate],
+    *,
+    filtered: bool = False,
 ) -> Subquery:
     row = InboxDeliveryModel
     key = (row.source_context, row.aggregate_type, row.queue_key)
@@ -49,21 +53,35 @@ def _heads(
         .ext(distinct_on(*key))
         .where(
             row.subscription == subscription,
-            ~_has_deferred_predecessor(),
+            ~has_deferred_predecessor(),
             row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
         )
         .order_by(*key, row.event_created_at, row.id)
     )
 
-    if excluded:
-        skipped = [
-            (item.source_context, item.aggregate_type, item.queue_key)
-            for item in excluded
-            if item.subscription == subscription
-        ]
+    skipped = [
+        (item.source_context, item.aggregate_type, item.queue_key)
+        for item in excluded
+        if item.subscription == subscription
+    ]
+    if skipped:
         statement = statement.where(tuple_(*key).not_in(skipped))
 
-    return statement.subquery()
+    if not filtered:
+        return statement.subquery()
+
+    directory = InboxBarrierQuery.directory()
+    allowed = InboxBarrierQuery.allowed(subscription).where(
+        row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
+    )
+
+    if skipped:
+        allowed = allowed.where(tuple_(*key).not_in(skipped))
+
+    return union_all(
+        statement.where(~directory),
+        statement.where(directory, row.id.in_(allowed)),
+    ).subquery()
 
 
 @dataclass
@@ -77,7 +95,11 @@ class SQLAlchemyInboxCandidateReader(InboxCandidateReader):
         subscription: InboxSubscription,
         excluded: Sequence[InboxCandidate] = (),
     ) -> tuple[InboxCandidate, ...]:
-        heads = _heads(subscription, excluded)
+        heads = _heads(
+            subscription,
+            excluded,
+            filtered=await InboxBarrierQuery.active(self._session),
+        )
         batch = (
             select(heads.c.source_context, heads.c.aggregate_type, heads.c.queue_key)
             .order_by(heads.c.event_created_at, heads.c.id)
@@ -104,7 +126,11 @@ class SQLAlchemyInboxCandidateReader(InboxCandidateReader):
         cursor: InboxCandidateCursor | None,
         size: int,
     ) -> InboxCandidatePage:
-        heads = _heads(subscription, (blocked,) if blocked else ())
+        heads = _heads(
+            subscription,
+            (blocked,) if blocked else (),
+            filtered=await InboxBarrierQuery.active(self._session),
+        )
         time, identity = heads.c.event_created_at, heads.c.id
         position = tuple_(time, identity)
         page = select(heads).order_by(time, identity).limit(size)

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from src.infra.adapters.inbox_outbox.exception.quarantine import (
     InvalidQuarantineRegistrationException,
@@ -33,6 +33,7 @@ class QuarantineRegistrationValidator:
         error_code: str,
         barriers: tuple[ProcessingBarrier, ...],
         next_attempt_at: datetime | None,
+        retry_after: timedelta | None = None,
     ) -> None:
         KafkaRecordValidator.validate(record)
 
@@ -40,11 +41,20 @@ class QuarantineRegistrationValidator:
             not error_code.strip()
             or not barriers
             or (next_attempt_at is not None and next_attempt_at.utcoffset() is None)
+            or (
+                retry_after is not None
+                and (next_attempt_at is not None or retry_after <= timedelta())
+            )
         ):
             raise InvalidQuarantineRegistrationException()
 
         targets = set()
         for barrier in barriers:
+            if barrier.awaiting_route and (
+                barrier.scope is not BarrierScope.PARTITION or len(barriers) != 1
+            ):
+                raise InvalidQuarantineRegistrationException()
+
             target = (barrier.scope, barrier.guild_id)
             if target in targets:
                 raise InvalidQuarantineRegistrationException()

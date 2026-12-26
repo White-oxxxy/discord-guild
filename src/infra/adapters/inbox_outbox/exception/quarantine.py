@@ -31,6 +31,17 @@ class QuarantineSourceException(QuarantineException):
     slots=True,
     eq=False,
 )
+class QuarantinePendingException(QuarantineException):
+    @property
+    def message(self) -> str:
+        return "Kafka record is awaiting confirmed Inbox admission"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
 class QuarantineConflictException(QuarantineException):
     @property
     def message(self) -> str:
@@ -79,3 +90,14 @@ class QuarantineAdmissionException(QuarantineException):
     @property
     def message(self) -> str:
         return "Matching Inbox message or required deliveries missing"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class StaleBarrierRevisionException(QuarantineException):
+    @property
+    def message(self) -> str:
+        return "Inbox barrier revision changed during delivery or registration"

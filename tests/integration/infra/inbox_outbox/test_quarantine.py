@@ -1,12 +1,13 @@
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from dishka import AsyncContainer
 from sqlalchemy import delete, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.adapters.inbox_outbox.adapters.quarantine import (
     SQLAlchemyQuarantineAdapter,
 )
@@ -138,6 +139,7 @@ async def test_registration_uses_callers_transaction(
 
 
 async def test_concurrent_rejections_share_one_decision(
+    event_models: DomainEventModelMapper,
     queue_request: AsyncContainer,
 ) -> None:
     factory = await queue_request.get(async_sessionmaker[WriteSession])
@@ -148,9 +150,9 @@ async def test_concurrent_rejections_share_one_decision(
 
     async def register(code: str, barrier: ProcessingBarrier) -> QuarantineEntry:
         async with factory.begin() as session:
-            return await SQLAlchemyQuarantineAdapter(session, mapper).register(
-                record, error_code=code, barriers=(barrier,)
-            )
+            return await SQLAlchemyQuarantineAdapter(
+                session, mapper, event_models
+            ).register(record, error_code=code, barriers=(barrier,))
 
     first, second = await asyncio.gather(
         retry.run(lambda: register("1", BARRIERS[0])),
@@ -204,6 +206,29 @@ async def test_serialization_retry_recreates_registration_and_barriers(
         assert reasons.all() == [saved.id, saved.id]
 
 
+@pytest.mark.parametrize(("delay", "absolute"), [(-1, False), (0, False), (1, True)])
+async def test_retry_rejects_nonpositive_or_ambiguous_delay(
+    queue_request: AsyncContainer, delay: int, absolute: bool
+) -> None:
+    session = await queue_request.get(WriteSession)
+    quarantine = await queue_request.get(Quarantine)
+    due = datetime.now(UTC)
+
+    async with session.begin():
+        entry = await quarantine.register(
+            kafka_record(), error_code="schema", barriers=BARRIERS, next_attempt_at=due
+        )
+
+        with pytest.raises(InvalidQuarantineTransitionException):
+            await quarantine.retry_failed(
+                entry,
+                next_attempt_at=due if absolute else None,
+                retry_after=timedelta(seconds=delay),
+            )
+
+        assert await quarantine.get(entry.id) == entry
+
+
 async def test_resume_and_failed_retries_preserve_original_reason(
     queue_request: AsyncContainer,
 ) -> None:
@@ -230,6 +255,7 @@ async def test_resume_and_failed_retries_preserve_original_reason(
 
 
 async def test_only_one_concurrent_retry_updates_the_same_version(
+    event_models: DomainEventModelMapper,
     queue_request: AsyncContainer,
 ) -> None:
     factory = await queue_request.get(async_sessionmaker[WriteSession])
@@ -238,15 +264,17 @@ async def test_only_one_concurrent_retry_updates_the_same_version(
     due = datetime.now(UTC)
 
     async with factory.begin() as session:
-        entry = await SQLAlchemyQuarantineAdapter(session, mapper).register(
+        entry = await SQLAlchemyQuarantineAdapter(
+            session, mapper, event_models
+        ).register(
             kafka_record(), error_code="schema", barriers=BARRIERS, next_attempt_at=due
         )
 
     async def decide(next_attempt: datetime | None) -> None:
         async with factory.begin() as session:
-            await SQLAlchemyQuarantineAdapter(session, mapper).retry_failed(
-                entry, next_attempt_at=next_attempt
-            )
+            await SQLAlchemyQuarantineAdapter(
+                session, mapper, event_models
+            ).retry_failed(entry, next_attempt_at=next_attempt)
 
     results = await asyncio.gather(
         retry.run(lambda: decide(None)),
@@ -260,7 +288,9 @@ async def test_only_one_concurrent_retry_updates_the_same_version(
     )
 
     async with factory.begin() as session:
-        saved = await SQLAlchemyQuarantineAdapter(session, mapper).get(entry.id)
+        saved = await SQLAlchemyQuarantineAdapter(session, mapper, event_models).get(
+            entry.id
+        )
         assert saved == replace(
             entry,
             version=1,

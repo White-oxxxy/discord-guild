@@ -1,4 +1,5 @@
 from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -40,6 +41,16 @@ def test_registration_requires_source_identity(cluster: str, topic: str) -> None
             ),
         ),
         (ProcessingBarrier(scope=BarrierScope.STREAM),) * 2,
+        (ProcessingBarrier(scope=BarrierScope.STREAM, awaiting_route=True),),
+        (
+            ProcessingBarrier(
+                scope=BarrierScope.GUILD, guild_id="11", awaiting_route=True
+            ),
+        ),
+        (
+            ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True),
+            ProcessingBarrier(scope=BarrierScope.STREAM),
+        ),
         (
             ProcessingBarrier(scope=BarrierScope.GUILD, guild_id="1"),
             ProcessingBarrier(
@@ -54,6 +65,21 @@ def test_invalid_barriers_rejected_before_write(
     with pytest.raises(InvalidQuarantineRegistrationException):
         QuarantineRegistrationValidator.validate(
             kafka_record(), "invalid", barriers, None
+        )
+
+
+@pytest.mark.parametrize(
+    "delay,scheduled",
+    [(0, None), (-1, None), (1, datetime(2026, 1, 1, tzinfo=UTC))],
+)
+def test_registration_requires_one_positive_retry_delay(
+    delay: int, scheduled: datetime | None
+) -> None:
+    barrier = ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True)
+
+    with pytest.raises(InvalidQuarantineRegistrationException):
+        QuarantineRegistrationValidator.validate(
+            kafka_record(), "schema", (barrier,), scheduled, timedelta(seconds=delay)
         )
 
 

@@ -23,6 +23,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from src.domain.uuid7 import uuid7_native
+from src.infra.adapters.inbox_outbox.adapters.barrier import (
+    InboxBarrierGuard,
+    InboxBarrierQuery,
+)
+from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
+    has_deferred_predecessor,
+)
 from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidate,
     InboxCandidateCursor,
@@ -272,6 +279,69 @@ class SQLAlchemyInboxAdapter(Inbox):
 
         return await self._claim_by_id(identity, candidate.subscription)
 
+    async def _permitted_head(
+        self, first: InboxDeliveryModel
+    ) -> InboxDeliveryModel | None:
+        row = InboxDeliveryModel
+        allowed = InboxBarrierQuery.allowed(first.subscription).where(
+            row.queue_key == first.queue_key,
+            row.status.in_((MessageStatus.PENDING, MessageStatus.PROCESSING)),
+        )
+        head = allowed.order_by(row.event_created_at, row.id).limit(1)
+        identity = await self._session.scalar(head)
+
+        if identity is None:
+            return None
+
+        busy = aliased(row)
+        processing = select(busy.id).where(
+            busy.subscription == first.subscription,
+            busy.source_context == first.source_context,
+            busy.aggregate_type == first.aggregate_type,
+            busy.queue_key == first.queue_key,
+            busy.status == MessageStatus.PROCESSING,
+        )
+        claim = (
+            select(row)
+            .where(
+                row.id == identity,
+                row.status == MessageStatus.PENDING,
+                ~processing.exists(),
+                ~has_deferred_predecessor(),
+            )
+            .with_for_update(skip_locked=True)
+        )
+
+        return await self._session.scalar(claim)
+
+    async def _guard_delivery(
+        self, first: InboxDeliveryModel
+    ) -> InboxDeliveryModel | None:
+        delivery = first
+        restricted = await InboxBarrierQuery.restricts(self._session, first.queue_key)
+
+        if restricted:
+            permitted = await self._permitted_head(first)
+
+            if permitted is None:
+                return None
+
+            delivery = permitted
+
+        guard = InboxBarrierGuard(_session=self._session)
+        revision = await guard.acquire(delivery.queue_key)
+        allowed = InboxBarrierQuery.allowed(delivery.subscription).where(
+            InboxDeliveryModel.id == delivery.id
+        )
+
+        if await self._session.scalar(allowed) is None:
+            return None
+
+        await guard.advance(delivery.queue_key, revision)
+        self.under_barrier = restricted
+
+        return delivery
+
     async def _claim_by_id(
         self, identity: UUID, subscription: InboxSubscription
     ) -> BaseIntegrationEvent | None:
@@ -289,6 +359,11 @@ class SQLAlchemyInboxAdapter(Inbox):
 
         with LogContext(operation="inbox.claim", subscription=subscription.value):
             delivery = await self._session.scalar(statement)
+
+            if delivery is not None and InboxBarrierQuery.applies(
+                subscription, delivery.source_context, delivery.aggregate_type
+            ):
+                delivery = await self._guard_delivery(delivery)
 
             return await self._process_delivery(delivery)
 
@@ -342,6 +417,7 @@ class SQLAlchemyInboxAdapter(Inbox):
     def reset_selection(self) -> None:
         self._selected = None
         self.first_candidate = None
+        self.under_barrier = False
 
     async def _lock_delivery(self, identity: UUID) -> bool:
         delivery = InboxDeliveryModel
@@ -536,9 +612,15 @@ class SQLAlchemyInboxAdapter(Inbox):
             blocked.source_context == InboxDeliveryModel.source_context,
             blocked.aggregate_type == InboxDeliveryModel.aggregate_type,
             blocked.queue_key == InboxDeliveryModel.queue_key,
-            blocked.status == MessageStatus.PENDING,
-            blocked.next_attempt_at > func.now(),
+            or_(
+                blocked.status == MessageStatus.PROCESSING,
+                (blocked.status == MessageStatus.PENDING)
+                & (blocked.next_attempt_at > func.now()),
+            ),
         )
+
+        directory = InboxBarrierQuery.directory()
+        allowed = InboxBarrierQuery.allowed(subscription)
 
         stmt: Select[InboxDeliveryModel] = (
             select(InboxDeliveryModel)
@@ -546,6 +628,7 @@ class SQLAlchemyInboxAdapter(Inbox):
                 InboxDeliveryModel.subscription == subscription,
                 InboxDeliveryModel.status == MessageStatus.PENDING,
                 ~deferred.exists(),
+                or_(~directory, InboxDeliveryModel.id.in_(allowed)),
             )
             .with_for_update(skip_locked=True)
         )
@@ -569,6 +652,19 @@ class SQLAlchemyInboxAdapter(Inbox):
                 )
 
                 return []
+
+            guard = InboxBarrierGuard(_session=self._session)
+            guilds = {
+                delivery.queue_key
+                for delivery in deliveries
+                if InboxBarrierQuery.applies(
+                    subscription, delivery.source_context, delivery.aggregate_type
+                )
+            }
+
+            for guild in sorted(guilds):
+                revision = await guard.acquire(guild)
+                await guard.advance(guild, revision)
 
             with LogContext(batch_size=len(deliveries)):
                 logger.info(

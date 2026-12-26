@@ -46,9 +46,11 @@ from src.domain.validators.member_reconciliation import MemberReconciliationVali
 from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
     DirectoryEventConvertor,
 )
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.validators.history import HistoryEventValidator
 from src.infra.adapters.observations.base import ObservationValidator
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
+from src.infra.db.session import WriteSession
 
 
 async def test_member_dependencies_across_requests(container: AsyncContainer) -> None:
@@ -80,15 +82,19 @@ async def test_member_dependencies_across_requests(container: AsyncContainer) ->
         ReassessMemberReconciliationCommandHandler,
         ReevaluateMemberReconciliationCommandHandler,
         ReviseMemberHistoryCommandHandler,
+        Quarantine,
         DirectoryObservationHandler,
     )
 
     async with (
-        AsyncSession() as first_session,
-        AsyncSession() as second_session,
+        WriteSession() as first_session,
+        WriteSession() as second_session,
         container(context={AsyncSession: first_session}) as first,
         container(context={AsyncSession: second_session}) as second,
     ):
+        assert await first.get(WriteSession) is first_session
+        assert await second.get(WriteSession) is second_session
+
         for component in shared:
             instance = await container.get(component)
             assert await first.get(component) is instance

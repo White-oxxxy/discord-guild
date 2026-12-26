@@ -12,6 +12,7 @@ from src.infra.adapters.message_broker.integration_events.base import (
 @dataclass
 class Inbox(ABC):
     first_candidate: InboxCandidate | None = field(default=None, init=False)
+    under_barrier: bool = field(default=False, init=False)
 
     @abstractmethod
     async def add(

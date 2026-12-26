@@ -6,6 +6,7 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -48,6 +49,7 @@ from src.infra.projections.directory import (
 class DirectoryObservationHandler:
     _metadata: ObservationValidator
     _inbox: Inbox
+    _quarantine: Quarantine
     _member: MemberObservedHandler
     _directory_sync: DirectorySyncObservedHandler
     _member_audit: MemberAuditObservedHandler
@@ -59,6 +61,7 @@ class DirectoryObservationHandler:
     async def handle(self, event: BaseIntegrationEvent) -> None:
         if isinstance(event, CollectionCoverageChangedIntegrationEvent):
             await self._coverage.handle(event)
+            await self._quarantine.release_coverage(event)
             await self._inbox.requeue_waiting(
                 coverage_retry_key(
                     event.guild_id, event.activity_family, event.aggregate_version + 1
