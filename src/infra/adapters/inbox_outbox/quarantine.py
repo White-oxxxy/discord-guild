@@ -73,3 +73,48 @@ class QuarantineEntry(QuarantineDecision):
     error_code: str
     attempts: int
     next_attempt_at: datetime | None
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class BarrierCursor:
+    after: UUID
+    through: UUID
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class GuildBarrierCandidate:
+    guild_id: str
+    command_id: UUID
+    decision: QuarantineDecision
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class CoverageBarrierCandidate:
+    barrier_id: UUID
+    command_id: UUID
+    decision: QuarantineDecision
+
+
+type BarrierCandidate = GuildBarrierCandidate | CoverageBarrierCandidate
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class BarrierPage:
+    candidates: tuple[BarrierCandidate, ...]
+    cursor: BarrierCursor | None

@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
@@ -6,9 +7,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.application.ports.transactional_manager import TransactionalManager
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
+from src.infra.adapters.inbox_outbox.adapters.barrier_reader import (
+    SQLAlchemyBarrierPageReader,
+)
 from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
     SQLAlchemyInboxCandidateReader,
     SQLAlchemyInboxPageReader,
+)
+from src.infra.adapters.inbox_outbox.adapters.coverage_release import (
+    SQLAlchemyCoverageBarrierAdapter,
 )
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
@@ -25,7 +32,15 @@ from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
-from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
+from src.infra.adapters.inbox_outbox.ports.quarantine import (
+    BarrierPageReader,
+    CoverageBarrierRelease,
+    Quarantine,
+)
+from src.infra.adapters.inbox_outbox.processors.barriers import (
+    BarrierReconciler,
+    BarrierSignal,
+)
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -79,6 +94,25 @@ class QueueStorageProvider(Provider):
 
 
 class InboxOutboxProvider(Provider):
+    coverage_release = provide(
+        SQLAlchemyCoverageBarrierAdapter,
+        provides=CoverageBarrierRelease,
+        scope=Scope.REQUEST,
+    )
+    reconciliation = provide(BarrierReconciler, scope=Scope.REQUEST)
+
+    @provide(scope=Scope.APP)
+    def barrier_signal(self) -> BarrierSignal:
+        return BarrierSignal(asyncio.Event())
+
+    @provide(scope=Scope.APP)
+    def barrier_pages(
+        self, engine: AsyncEngine, factory: CockroachSessionFactory
+    ) -> BarrierPageReader:
+        return SQLAlchemyBarrierPageReader(
+            _sessions=factory.create_inbox_page_sessionmaker(engine)
+        )
+
     @provide(scope=Scope.APP)
     def pages(
         self, engine: AsyncEngine, factory: CockroachSessionFactory
@@ -146,6 +180,7 @@ class InboxOutboxProvider(Provider):
         manager: TransactionalManager,
         handler: DirectoryObservationHandler,
         retry: TransactionRetry,
+        signal: BarrierSignal,
     ) -> InboxProcessor:
         return InboxProcessor(
             inbox,
@@ -155,6 +190,7 @@ class InboxOutboxProvider(Provider):
             subscription=InboxSubscription.COMMAND,
             selector=selectors.command,
             _retry=retry,
+            _barrier_signal=signal,
         )
 
     @provide(scope=Scope.REQUEST)
@@ -166,6 +202,7 @@ class InboxOutboxProvider(Provider):
         manager: TransactionalManager,
         handler: MemberEvidenceObservedHandler,
         retry: TransactionRetry,
+        signal: BarrierSignal,
     ) -> EvidenceInboxProcessor:
         return EvidenceInboxProcessor(
             inbox,
@@ -174,4 +211,5 @@ class InboxOutboxProvider(Provider):
             reader,
             selector=selectors.evidence,
             _retry=retry,
+            _barrier_signal=signal,
         )

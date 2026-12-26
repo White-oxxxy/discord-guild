@@ -31,6 +31,7 @@ from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     InboxPageReader,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.processors.barriers import BarrierSignal
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.events import event_log_context
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -63,6 +64,7 @@ class InboxProcessor:
     selector: InboxCandidateSelector = field(kw_only=True)
     subscription: InboxSubscription = field(kw_only=True)
     _retry: TransactionRetry = field(default_factory=TransactionRetry, kw_only=True)
+    _barrier_signal: BarrierSignal | None = field(default=None, kw_only=True)
 
     async def process_next(self) -> InboxPollResult:
         if self.subscription != self.selector.subscription:
@@ -74,7 +76,16 @@ class InboxProcessor:
                 deadline=monotonic() + settings.candidate_scan_budget_ms / 1000
             )
 
-            return await self._retry.run(lambda: self._process_next(scan))
+            result = await self._retry.run(lambda: self._process_next(scan))
+
+            if (
+                result is MessageStatus.PROCESSED
+                and self._inbox.under_barrier
+                and self._barrier_signal is not None
+            ):
+                self._barrier_signal.set()
+
+            return result
 
     async def process_with_recovery(
         self, *, delay_ms: int

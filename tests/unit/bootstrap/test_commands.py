@@ -18,6 +18,7 @@ from src.infra.adapters.inbox_outbox.message import (
     InboxScanOutcome,
     MessageStatus,
 )
+from src.infra.adapters.inbox_outbox.processors.barriers import BarrierReconciler
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -72,6 +73,7 @@ async def test_stop_waits_for_current_delivery_and_wakes_idle_listener(
     )
 
     with (
+        patch.object(BarrierReconciler, "process_page", return_value=None),
         patch.object(InboxProcessor, "process_next", side_effect=command) as handle,
         patch.object(
             EvidenceInboxProcessor, "process_next", side_effect=evidence
@@ -118,6 +120,7 @@ async def test_delivery_error_retries_in_fresh_scope(
     )
 
     with (
+        patch.object(BarrierReconciler, "process_page", return_value=None),
         patch.object(
             InboxProcessor, "process_next", autospec=True, side_effect=command
         ),
@@ -246,6 +249,7 @@ async def test_stop_interrupts_listener_wait(
         settings = await app.get(InboxSettings)
 
         with (
+            patch.object(BarrierReconciler, "process_page", return_value=None),
             patch.object(
                 ResilientInboxProcessor, "process_next", return_value=result
             ) as poll,

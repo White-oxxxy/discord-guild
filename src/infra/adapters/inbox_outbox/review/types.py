@@ -1,4 +1,9 @@
+from dataclasses import dataclass, field
+from datetime import datetime
 from enum import StrEnum
+from uuid import UUID
+
+from src.infra.adapters.inbox_outbox.quarantine import BarrierScope
 
 
 class BarrierReviewReason(StrEnum):
@@ -17,3 +22,27 @@ class BarrierReviewReason(StrEnum):
     UNREADABLE = "unreadable"
     LEGACY_SNAPSHOT = "legacy_snapshot"
     DUPLICATE_CHECKPOINT = "duplicate_checkpoint"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class BarrierReview:
+    barrier_id: UUID
+    quarantine_id: UUID
+    quarantine_version: int
+    scope: BarrierScope
+    event_id: UUID | None
+    guild_id: str | None
+    stream_position: int | None
+    reason: BarrierReviewReason
+    command_id: UUID | None = None
+    processed_at: datetime | None = None
+    evidence_id: UUID | None = None
+    evidence_fact_id: UUID | None = None
+    original_event_id: UUID | None = None
+    original_command_id: UUID | None = None
+    fact_id: UUID | None = None
+    message_sha256: str | None = field(default=None, repr=False)

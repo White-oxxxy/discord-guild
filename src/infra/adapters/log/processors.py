@@ -41,6 +41,7 @@ LOG_ATTRIBUTES = frozenset(
         "processing_error_type",
         "source_event_id",
         "trigger_event_id",
+        "quarantine_id",
         "attempt",
         "error_code",
         "http_status_code",

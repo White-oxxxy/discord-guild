@@ -20,6 +20,17 @@ class InboxCircuitBreakerSettings(CircuitBreakerSettings):
     slots=True,
     kw_only=True,
 )
+class BarrierReconciliationSettings:
+    interval_seconds: int = 10
+    min_interval_ms: int = 500
+    page_size: int = 16
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
 class InboxSettings:
     idle_interval_ms: int
     error_interval_ms: int
@@ -37,6 +48,9 @@ class InboxSettings:
     metrics_enabled: bool = False
     metrics_host: str = "127.0.0.1"
     metrics_port: int = 9110
+    barriers: BarrierReconciliationSettings = field(
+        default_factory=BarrierReconciliationSettings,
+    )
     circuit_breaker: InboxCircuitBreakerSettings = field(
         default_factory=InboxCircuitBreakerSettings,
     )

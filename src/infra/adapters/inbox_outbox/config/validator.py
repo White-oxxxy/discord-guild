@@ -12,6 +12,20 @@ class InboxConfigValidator:
     def validate(settings: InboxSettings) -> None:
         CircuitBreakerConfigValidator.validate(settings.circuit_breaker)
 
+        barriers = settings.barriers
+
+        if type(barriers.interval_seconds) is not int or barriers.interval_seconds < 1:
+            raise ConfigError("Invalid inbox.barriers.interval_seconds")
+
+        if (
+            type(barriers.min_interval_ms) is not int
+            or not 1 <= barriers.min_interval_ms <= barriers.interval_seconds * 1000
+        ):
+            raise ConfigError("Invalid inbox.barriers.min_interval_ms")
+
+        if type(barriers.page_size) is not int or not 1 <= barriers.page_size <= 64:
+            raise ConfigError("Invalid inbox.barriers.page_size")
+
         if settings.idle_interval_ms < 1:
             raise ConfigError("Invalid inbox.idle_interval_ms")
 

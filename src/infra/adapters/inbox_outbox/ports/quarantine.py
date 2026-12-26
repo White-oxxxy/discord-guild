@@ -3,7 +3,10 @@ from datetime import datetime, timedelta
 from uuid import UUID
 
 from src.infra.adapters.inbox_outbox.quarantine import (
+    BarrierCursor,
+    BarrierPage,
     BarrierReleaseOutcome,
+    CoverageBarrierCandidate,
     KafkaRecord,
     ProcessingBarrier,
     QuarantineDecision,
@@ -15,6 +18,20 @@ from src.infra.adapters.message_broker.integration_events.base import (
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
+
+
+class BarrierPageReader(ABC):
+    @abstractmethod
+    async def read_page(
+        self, *, cursor: BarrierCursor | None, size: int
+    ) -> BarrierPage: ...
+
+
+class CoverageBarrierRelease(ABC):
+    @abstractmethod
+    async def release(
+        self, candidate: CoverageBarrierCandidate
+    ) -> BarrierReleaseOutcome: ...
 
 
 class Quarantine(ABC):

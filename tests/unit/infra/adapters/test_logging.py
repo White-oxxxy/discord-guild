@@ -76,6 +76,7 @@ def test_log_record_includes_only_allowed_attributes(
 ) -> None:
     configure_logging()
     event_id = uuid4()
+    quarantine_id = uuid4()
 
     with bound_contextvars(trace_id="trace", token="private", partition=1):
         logger.info(
@@ -83,6 +84,7 @@ def test_log_record_includes_only_allowed_attributes(
             extra={
                 "log_type": LogType.ANALYTIC,
                 "event_id": event_id,
+                "quarantine_id": quarantine_id,
                 "partition": 2,
                 "payload": "private",
                 "password": "private",
@@ -109,6 +111,7 @@ def test_log_record_includes_only_allowed_attributes(
     assert int(record["attributes"].pop("lineno")) > 0
     assert record["attributes"] == {
         "event_id": str(event_id),
+        "quarantine_id": str(quarantine_id),
         "trace_id": "trace",
         "partition": "2",
     }

@@ -61,6 +61,11 @@ error_interval_ms = 2000
 query_timeout_delay_ms = 10000
 shutdown_timeout_seconds = 30
 
+[inbox.barriers]
+interval_seconds = 10
+min_interval_ms = 500
+page_size = 16
+
 [inbox.circuit_breaker]
 failure_threshold = 2
 initial_delay_seconds = 2
