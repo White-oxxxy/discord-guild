@@ -7,5 +7,6 @@ pytest_plugins = (
     "tests.fixtures.sql_cluster",
     "tests.fixtures.history",
     "tests.fixtures.inbox_outbox",
+    "tests.fixtures.barrier_review",
     "tests.fixtures.barrier_review_access",
 )
