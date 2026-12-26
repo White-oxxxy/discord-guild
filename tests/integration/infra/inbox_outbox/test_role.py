@@ -30,7 +30,7 @@ from src.domain.values.guild_role.base import RoleDetails, RoleKey
 from src.domain.values.role import RoleDiscordIdValue
 from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -56,6 +56,7 @@ from src.infra.adapters.observations.directory import DirectoryObservationHandle
 from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
+from src.infra.db.session import WriteSession
 from tests.factories.history import roles
 from tests.factories.observations import member_update, role_update
 from tests.fixtures.inbox_outbox import process_after_rollback
@@ -273,7 +274,7 @@ async def test_rollback_role_and_retry(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )
@@ -488,7 +489,7 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )
@@ -542,7 +543,7 @@ async def test_concurrent_departure_and_role_deletion(
 
     async def apply(event: BaseIntegrationEvent) -> bool:
         async with (
-            AsyncSession(migration_engine) as session,
+            WriteSession(migration_engine) as session,
             container(context={AsyncSession: session}) as request,
         ):
             handler = await request.get(DirectoryObservationHandler)

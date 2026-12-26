@@ -28,7 +28,7 @@ from src.infra.adapters.inbox_outbox.exception.outbox import (
     OutboxMessageNotFoundException,
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -289,7 +289,7 @@ async def test_inbox_event_store_outbox_atomicity(
             inbox,
             manager,
             retry,
-            await queue_request.get(InboxCandidateReader),
+            await queue_request.get(InboxPageReader),
             selector=(await queue_request.get(InboxSelectors)).command,
             subscription=COMMAND,
         ).process_next()
@@ -306,7 +306,7 @@ async def test_inbox_event_store_outbox_atomicity(
         inbox,
         manager,
         save,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )
@@ -396,7 +396,7 @@ async def test_rejection_discards_handler_changes(
         inbox,
         manager,
         reject,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )

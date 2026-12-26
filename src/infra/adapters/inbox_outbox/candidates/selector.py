@@ -13,7 +13,7 @@ from src.infra.adapters.inbox_outbox.exception.inbox import (
     InvalidInboxCandidateBatchException,
 )
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.metrics.inbox import InboxMetrics
 
 
@@ -44,7 +44,7 @@ class InboxCandidateSelector:
         self.processed = 0
 
     async def read(
-        self, reader: InboxCandidateReader, blocked: InboxCandidate | None
+        self, reader: InboxPageReader, blocked: InboxCandidate | None
     ) -> InboxCandidatePage:
         timer = (
             self.metrics.searches.time() if self.metrics is not None else nullcontext()

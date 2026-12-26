@@ -16,7 +16,10 @@ from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    InboxPollResult,
+    InboxProcessor,
+)
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -40,7 +43,7 @@ async def run(folder: Path, role: str, head: str, scenario: str, policy: str) ->
             while not (folder / name).exists():
                 await asyncio.sleep(0.01)
 
-    async def observe(processor: InboxProcessor) -> MessageStatus | None:
+    async def observe(processor: InboxProcessor) -> InboxPollResult:
         selected = ""
 
         async def handle(event: BaseIntegrationEvent) -> None:

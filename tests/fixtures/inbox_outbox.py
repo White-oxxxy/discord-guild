@@ -11,8 +11,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.mappers import InboxEventMapper, OutboxEventMapper
-from src.infra.adapters.inbox_outbox.message import MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    InboxPollResult,
+    InboxProcessor,
+)
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildDirectorySyncObservedIntegrationEvent,
     GuildMemberAuditObservedIntegrationEvent,
@@ -195,7 +197,7 @@ def directory_sync() -> GuildDirectorySyncObservedIntegrationEvent:
     )
 
 
-async def process_after_rollback(processor: InboxProcessor) -> MessageStatus | None:
+async def process_after_rollback(processor: InboxProcessor) -> InboxPollResult:
     status = await processor.process_next()
     if status is None:
         await asyncio.sleep(0.5)

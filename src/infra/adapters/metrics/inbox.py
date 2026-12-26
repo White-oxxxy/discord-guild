@@ -18,6 +18,7 @@ class InboxMetrics:
     timeout_saved: Counter
     timeout_unsaved: Counter
     skipped: Counter
+    claim_timeouts: Counter
     hits: Counter
     misses: Counter
     expired: Counter
@@ -40,6 +41,8 @@ def create_inbox_metrics(
         "processed",
         "failed",
         "empty",
+        "claim_timeout",
+        "budget_exhausted",
         "deferred",
         "skipped",
         "stale",
@@ -82,6 +85,12 @@ def create_inbox_metrics(
     skipped = Counter(
         "discord_guild_inbox_circuit_skipped",
         "Inbox polls skipped while the database circuit is open or probing",
+        labels,
+        registry=registry,
+    )
+    claim_timeouts = Counter(
+        "discord_guild_inbox_candidate_timeouts",
+        "Buffered candidate claims rolled back after a statement timeout",
         labels,
         registry=registry,
     )
@@ -138,6 +147,7 @@ def create_inbox_metrics(
             timeout_saved=timeout_saved.labels(subscription.value),
             timeout_unsaved=timeout_unsaved.labels(subscription.value),
             skipped=skipped.labels(subscription.value),
+            claim_timeouts=claim_timeouts.labels(subscription.value),
             hits=hits.labels(subscription.value),
             misses=misses.labels(subscription.value),
             expired=expired.labels(subscription.value),

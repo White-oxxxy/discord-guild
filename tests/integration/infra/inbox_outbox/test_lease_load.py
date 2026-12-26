@@ -180,7 +180,7 @@ async def test_mixed_lease_cost(
 
                     phase.set("search")
 
-                    if mode == "separate":
+                    if mode in ("inbox", "separate"):
                         processor = SplitSearchProcessor(
                             processor._inbox,
                             processor._transactional_manager,
@@ -189,8 +189,9 @@ async def test_mixed_lease_cost(
                             selector=processor.selector,
                             subscription=subscription,
                             _retry=processor._retry,
+                            split=mode == "separate",
                         )
-                    elif mode != "inbox":
+                    else:
                         processor = LeaseProcessor.from_processor(
                             processor,
                             await request.get(AsyncSession),

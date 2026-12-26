@@ -18,6 +18,11 @@ class InboxSubscription(StrEnum):
     EVIDENCE = "evidence"
 
 
+class InboxScanOutcome(StrEnum):
+    CLAIM_TIMEOUT = "claim_timeout"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+
+
 class DeferralOutcome(StrEnum):
     SAVED = "saved"
     SKIPPED = "skipped"

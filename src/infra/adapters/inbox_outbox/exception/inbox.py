@@ -91,3 +91,14 @@ class InvalidInboxCandidateBatchException(InboxException):
     @property
     def message(self) -> str:
         return "Invalid Inbox candidate batch or subscription"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InboxClaimTimeoutException(InboxException):
+    @property
+    def message(self) -> str:
+        return "Inbox candidate statement timed out"

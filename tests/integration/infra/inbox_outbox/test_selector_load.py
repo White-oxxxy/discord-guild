@@ -23,7 +23,10 @@ from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.inbox_outbox.candidates.models import InboxCandidateCursor
 from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
+    InboxCandidateReader,
+    InboxPageReader,
+)
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -34,6 +37,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 )
 from src.infra.db.models.event_store import DomainEventModel
 from src.infra.db.models.inbox import InboxDeliveryModel
+from src.infra.db.session import WriteSession
 from tests.factories.backlog import seed_delayed_inbox
 from tests.factories.inbox_selector import BaselineProcessor, batch, make_selector
 from tests.factories.observations import member_update
@@ -101,7 +105,9 @@ async def test_selector_backlog(
             inbox,
             await queue_request.get(TransactionalManager),
             handle,
-            await queue_request.get(InboxCandidateReader),
+            await queue_request.get(InboxPageReader)
+            if limit
+            else await queue_request.get(InboxCandidateReader),
             subscription=COMMAND,
             selector=selector,
         )
@@ -219,7 +225,7 @@ async def test_late_head_retry_restart_and_stale_replica(
     assert selector.processed == 1
 
     async with (
-        AsyncSession(migration_engine) as worker,
+        WriteSession(migration_engine) as worker,
         container(context={AsyncSession: worker}) as request,
     ):
         replica = make_selector()
@@ -334,7 +340,7 @@ async def test_shared_refill_and_subscription_shutdown(
         other.finish(page.heads[0][0], processed=True)
 
         async with (
-            AsyncSession(migration_engine) as worker,
+            WriteSession(migration_engine) as worker,
             container(context={AsyncSession: worker}) as request,
         ):
             first = await build_processor(queue_request, command, handle)
@@ -459,7 +465,7 @@ async def test_live_replicas_with_rollbacks(
         selected: list[UUID] = []
 
         async with (
-            AsyncSession(migration_engine) as session,
+            WriteSession(migration_engine) as session,
             container(context={AsyncSession: session}) as request,
         ):
 

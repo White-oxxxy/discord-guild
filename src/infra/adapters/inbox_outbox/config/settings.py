@@ -27,6 +27,9 @@ class InboxSettings:
     connection_setup_timeout_seconds: int = 2
     query_timeout_delay_ms: int = 10000
     candidate_batch_size: int = 16
+    candidate_statement_timeout_ms: int = 150
+    candidate_scan_budget_ms: int = 1000
+    candidate_retry_interval_ms: int = 50
     candidate_ttl_ms: int = 1000
     max_candidate_rounds: int = 2
     max_consecutive_claims: int = 8

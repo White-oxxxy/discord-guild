@@ -13,7 +13,11 @@ from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.circuit_breaker.state import CircuitState
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
-from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
+from src.infra.adapters.inbox_outbox.message import (
+    DeferralOutcome,
+    InboxScanOutcome,
+    MessageStatus,
+)
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -130,6 +134,8 @@ async def test_delivery_error_retries_in_fresh_scope(
     ("outcome", "label"),
     [
         (None, "empty"),
+        (InboxScanOutcome.CLAIM_TIMEOUT, "claim_timeout"),
+        (InboxScanOutcome.BUDGET_EXHAUSTED, "budget_exhausted"),
         (MessageStatus.PROCESSED, "processed"),
         (MessageStatus.FAILED, "failed"),
         (DeferralOutcome.SAVED, "deferred"),
@@ -139,7 +145,7 @@ async def test_delivery_error_retries_in_fresh_scope(
 )
 async def test_shared_inbox_breaker_closes_after_successful_probe(
     monkeypatch: pytest.MonkeyPatch,
-    outcome: MessageStatus | DeferralOutcome | None,
+    outcome: MessageStatus | DeferralOutcome | InboxScanOutcome | None,
     label: str,
 ) -> None:
     monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
@@ -208,8 +214,19 @@ def test_inbox_breaker_config(path: str) -> None:
     assert settings.circuit_breaker.jitter_ratio == 0.4
 
 
-async def test_stop_interrupts_open_circuit_wait(
+@pytest.mark.parametrize(
+    ("result", "delay"),
+    [
+        (CircuitBreakerSkipped(retry_after_seconds=60), 60),
+        (InboxScanOutcome.CLAIM_TIMEOUT, 0.05),
+        (InboxScanOutcome.BUDGET_EXHAUSTED, 0.05),
+        (None, 0.5),
+    ],
+)
+async def test_stop_interrupts_listener_wait(
     monkeypatch: pytest.MonkeyPatch,
+    result: CircuitBreakerSkipped | InboxScanOutcome | None,
+    delay: float,
 ) -> None:
     monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
     stop = asyncio.Event()
@@ -227,11 +244,10 @@ async def test_stop_interrupts_open_circuit_wait(
 
     async with create_container(process="commands") as app:
         settings = await app.get(InboxSettings)
-        skipped = CircuitBreakerSkipped(retry_after_seconds=60)
 
         with (
             patch.object(
-                ResilientInboxProcessor, "process_next", return_value=skipped
+                ResilientInboxProcessor, "process_next", return_value=result
             ) as poll,
             patch("src.bootstrap.commands.asyncio.wait_for", wait),
         ):
@@ -240,7 +256,7 @@ async def test_stop_interrupts_open_circuit_wait(
                 await waiting.wait()
                 stop.set()
 
-        assert delays == [60, 60]
+        assert delays == [delay, delay]
         assert poll.await_count == 2
 
 

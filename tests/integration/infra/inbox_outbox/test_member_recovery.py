@@ -17,7 +17,7 @@ from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event.member import MemberJoinRecoveredDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -158,7 +158,7 @@ async def test_retry_rollback_and_unresolved_gap_stop(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )

@@ -11,15 +11,7 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription
 CANDIDATE_BATCH_SIZE = 16
 
 
-class InboxCandidateReader(ABC):
-    @abstractmethod
-    async def find_batch(
-        self,
-        *,
-        subscription: InboxSubscription,
-        excluded: Sequence[InboxCandidate] = (),
-    ) -> tuple[InboxCandidate, ...]: ...
-
+class InboxPageReader(ABC):
     @abstractmethod
     async def read_page(
         self,
@@ -29,3 +21,13 @@ class InboxCandidateReader(ABC):
         cursor: InboxCandidateCursor | None,
         size: int,
     ) -> InboxCandidatePage: ...
+
+
+class InboxCandidateReader(InboxPageReader):
+    @abstractmethod
+    async def find_batch(
+        self,
+        *,
+        subscription: InboxSubscription,
+        excluded: Sequence[InboxCandidate] = (),
+    ) -> tuple[InboxCandidate, ...]: ...

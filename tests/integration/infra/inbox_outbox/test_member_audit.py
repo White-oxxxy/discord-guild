@@ -18,7 +18,7 @@ from src.domain.event.member import (
 )
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -35,6 +35,7 @@ from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from src.infra.projections.member_audit import MemberAuditProjection
 from tests.factories.observations import member_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 MEMBER = StreamKey(
     aggregate_type=AggregateType.GUILD_MEMBER,
@@ -223,7 +224,7 @@ async def test_rollback_audit_and_retry(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )
@@ -241,7 +242,7 @@ async def test_rollback_audit_and_retry(
 
     retry = await queue_request.get(InboxProcessor)
 
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
 
     async with manager.transaction():
         stream_id = await store.find_stream(AUDIT)
@@ -283,4 +284,4 @@ async def test_failure_during_audit_linking_leaves_inbox_pending(
             == MessageStatus.PENDING
         )
 
-    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(processor) == MessageStatus.PROCESSED

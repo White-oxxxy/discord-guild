@@ -10,7 +10,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.message import MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    CandidateScan,
+    InboxPollResult,
+    InboxProcessor,
+)
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -124,7 +128,7 @@ class LeaseProcessor(SplitSearchProcessor):
         return MessageStatus.PROCESSED
 
     @override
-    async def process_next(self) -> MessageStatus | None:
+    async def process_next(self) -> InboxPollResult:
         try:
             return await super().process_next()
 
@@ -138,12 +142,12 @@ class LeaseProcessor(SplitSearchProcessor):
             self._reservation = None
 
     @override
-    async def _process_next(self) -> MessageStatus | None:
+    async def _process_next(self, scan: CandidateScan) -> InboxPollResult:
         if self._reservation is None:
             phase.set("search")
 
             try:
-                status = await super()._process_next()
+                status = await super()._process_next(scan)
             except BaseException:
                 self._reservation = None
                 raise

@@ -19,7 +19,7 @@ from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.domain.aggregates.directory_sync.base import GuildDirectorySyncAggregate
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -34,6 +34,7 @@ from src.infra.adapters.observations.directory import DirectoryObservationHandle
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import finish_sync, member_update, role_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 
 async def _deliver(
@@ -355,7 +356,7 @@ async def test_retry_after_rollback_of_completion(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )
@@ -375,7 +376,7 @@ async def test_retry_after_rollback_of_completion(
         assert await reader.applied_position(directory_sync.guild_id) == 1
 
     retry = await queue_request.get(InboxProcessor)
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
     assert (await _progress(queue_request, directory_sync)).status == "matched"
 
     async with manager.transaction():

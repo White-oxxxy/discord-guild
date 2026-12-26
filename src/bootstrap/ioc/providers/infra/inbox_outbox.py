@@ -2,11 +2,13 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 
 from dishka import Provider, Scope, provide
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.application.ports.transactional_manager import TransactionalManager
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
 from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
     SQLAlchemyInboxCandidateReader,
+    SQLAlchemyInboxPageReader,
 )
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
@@ -17,7 +19,10 @@ from src.infra.adapters.inbox_outbox.candidates.buffer import InboxCandidateBuff
 from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
+    InboxCandidateReader,
+    InboxPageReader,
+)
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
@@ -46,6 +51,7 @@ from src.infra.adapters.observations.member_audit.handler import (
 from src.infra.adapters.observations.role.handler import RoleObservedHandler
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.db.availability import is_database_unavailable
+from src.infra.db.factory import CockroachSessionFactory
 from src.infra.projections.directory import DirectoryPositionProjection
 
 
@@ -73,6 +79,14 @@ class QueueStorageProvider(Provider):
 
 
 class InboxOutboxProvider(Provider):
+    @provide(scope=Scope.APP)
+    def pages(
+        self, engine: AsyncEngine, factory: CockroachSessionFactory
+    ) -> InboxPageReader:
+        return SQLAlchemyInboxPageReader(
+            _sessions=factory.create_inbox_page_sessionmaker(engine)
+        )
+
     @provide(scope=Scope.APP)
     def inbox_breaker(self, settings: InboxSettings) -> InboxCircuitBreaker:
         return InboxCircuitBreaker(
@@ -127,7 +141,7 @@ class InboxOutboxProvider(Provider):
     def processor(
         self,
         inbox: Inbox,
-        reader: InboxCandidateReader,
+        reader: InboxPageReader,
         selectors: InboxSelectors,
         manager: TransactionalManager,
         handler: DirectoryObservationHandler,
@@ -147,7 +161,7 @@ class InboxOutboxProvider(Provider):
     def evidence_processor(
         self,
         inbox: Inbox,
-        reader: InboxCandidateReader,
+        reader: InboxPageReader,
         selectors: InboxSelectors,
         manager: TransactionalManager,
         handler: MemberEvidenceObservedHandler,

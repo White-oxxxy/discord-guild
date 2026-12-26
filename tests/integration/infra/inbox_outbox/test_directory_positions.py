@@ -20,7 +20,7 @@ from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.member import MemberFactTimeConfirmedDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -48,6 +48,7 @@ from src.infra.db.models.directory import DirectoryObservationModel
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update, role_update
+from tests.fixtures.inbox_outbox import process_after_rollback
 
 KEY = StreamKey(
     aggregate_type=AggregateType.GUILD_HISTORY_COVERAGE,
@@ -604,7 +605,7 @@ async def test_late_join_rollback_leaves_position_open_for_retry(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=InboxSubscription.COMMAND,
     )
@@ -624,7 +625,7 @@ async def test_late_join_rollback_leaves_position_open_for_retry(
         assert status == MessageStatus.PENDING
 
     retry = await queue_request.get(InboxProcessor)
-    assert await retry.process_next() == MessageStatus.PROCESSED
+    assert await process_after_rollback(retry) == MessageStatus.PROCESSED
 
     async with manager.transaction():
         assert await reader.applied_position("11") == 3

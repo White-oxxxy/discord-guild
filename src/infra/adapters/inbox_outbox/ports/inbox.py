@@ -36,7 +36,9 @@ class Inbox(ABC):
     ) -> BaseIntegrationEvent | InboxCandidate | None: ...
 
     @abstractmethod
-    async def claim(self, candidate: InboxCandidate) -> BaseIntegrationEvent | None: ...
+    async def claim(
+        self, candidate: InboxCandidate, *, timeout_ms: int | None = None
+    ) -> BaseIntegrationEvent | None: ...
 
     @property
     @abstractmethod

@@ -5,8 +5,11 @@ from contextvars import ContextVar
 from unittest.mock import patch
 
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
-from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    InboxPollResult,
+    InboxProcessor,
+)
 from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
 
 
@@ -25,7 +28,7 @@ def reclaim_policy(policy: str) -> Iterator[None]:
 
     async def poll_next[T: InboxProcessor](
         handler: ResilientInboxProcessor[T], *, delay_ms: int
-    ) -> MessageStatus | CircuitBreakerSkipped | DeferralOutcome | None:
+    ) -> InboxPollResult | CircuitBreakerSkipped | DeferralOutcome:
         consecutive = streak.get()
         streak.set(0)
 

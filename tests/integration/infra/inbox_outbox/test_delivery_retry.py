@@ -23,6 +23,7 @@ from src.infra.adapters.inbox_outbox.message import (
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     CANDIDATE_BATCH_SIZE,
     InboxCandidateReader,
+    InboxPageReader,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import (
@@ -76,7 +77,7 @@ async def test_failed_head_blocks_only_its_partition(
         inbox,
         manager,
         fail,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )
@@ -187,7 +188,7 @@ async def test_database_outage_does_not_defer_individual_message(
         inbox,
         manager,
         offline,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )
@@ -721,7 +722,7 @@ async def test_query_timeouts_do_not_starve_other_partitions(
         inbox,
         await queue_request.get(TransactionalManager),
         handle,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=selector,
         subscription=COMMAND,
     )

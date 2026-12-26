@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engin
 from src.application.ports.transactional_manager import TransactionalManager
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -220,7 +220,7 @@ async def test_concurrent_commits_behind_delayed_groups(
             inbox,
             manager,
             handle,
-            await queue_request.get(InboxCandidateReader),
+            await queue_request.get(InboxPageReader),
             selector=(await queue_request.get(InboxSelectors)).command,
             subscription=command,
         )

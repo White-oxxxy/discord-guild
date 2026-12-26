@@ -1,5 +1,3 @@
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
 from unittest.mock import patch
@@ -10,8 +8,13 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
-from src.infra.adapters.inbox_outbox.candidates.models import CandidatePosition
+from src.infra.adapters.inbox_outbox.candidates.models import (
+    InboxCandidate,
+    InboxCandidatePage,
+)
+from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.base import (
@@ -21,7 +24,6 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.db.models.inbox import InboxDeliveryModel
-from tests.factories.inbox_search import SplitSearchProcessor
 from tests.factories.observations import member_update
 from tests.ioc.database import engine_provider
 
@@ -58,42 +60,46 @@ async def test_split_search_rechecks_head_after_late_insert(
     async def handle(event: BaseIntegrationEvent) -> None:
         observed.append(event)
 
-    processor = SplitSearchProcessor(
-        inbox,
-        base._transactional_manager,
-        handle,
-        base._reader,
-        selector=base.selector,
-        subscription=COMMAND,
-    )
-    transaction = processor._transaction
-    steps: list[str] = []
+    processor = replace(base, _handle=handle)
+    read = InboxCandidateSelector.read
+    pages = 0
 
-    @asynccontextmanager
-    async def interleave(
-        *, position: CandidatePosition | None = None, direct: bool = False
-    ) -> AsyncIterator[None]:
-        async with transaction(position=position, direct=direct):
-            yield
-
+    async def insert() -> None:
         assert not session.in_transaction()
-        steps.append("first" if direct else "page" if position is None else "claim")
+        async with (
+            create_container(engine_provider(migration_engine)) as app,
+            app() as request,
+        ):
+            writer = await request.get(Inbox)
+            db = await request.get(AsyncSession)
 
-        if not observed and len(steps) == (2 if after_page else 1):
-            async with (
-                create_container(engine_provider(migration_engine)) as app,
-                app() as request,
-            ):
-                writer = await request.get(Inbox)
-                db = await request.get(AsyncSession)
+            async with db.begin():
+                await writer.add(earlier, subscription=COMMAND)
 
-                async with db.begin():
-                    await writer.add(earlier, subscription=COMMAND)
+    async def interleave(
+        selector: InboxCandidateSelector,
+        reader: InboxPageReader,
+        skipped: InboxCandidate | None,
+    ) -> InboxCandidatePage:
+        nonlocal pages
+        pages += 1
+        assert skipped is not None
+        assert skipped.queue_key == blocked.guild_id
 
-    with patch.object(processor, "_transaction", interleave):
+        if not after_page:
+            await insert()
+
+        page = await read(selector, reader, skipped)
+
+        if after_page:
+            await insert()
+
+        return page
+
+    with patch.object(InboxCandidateSelector, "read", interleave):
         assert await processor.process_next() == MessageStatus.PROCESSED
 
-    assert steps == ["first", "page", "claim"]
+    assert pages == 1
     assert observed == [earlier]
     assert await processor.process_next() == MessageStatus.PROCESSED
     assert await processor.process_next() is None
@@ -107,10 +113,60 @@ async def test_split_search_rechecks_head_after_late_insert(
         )
 
     processor.selector.reset()
-    steps.clear()
 
-    with patch.object(processor, "_transaction", interleave):
+    with patch.object(InboxCandidateSelector, "read", interleave):
         assert await processor.process_next() == MessageStatus.PROCESSED
 
-    assert steps == ["first"]
+    assert pages == 1
     assert observed == [earlier, later, blocked]
+
+
+async def test_claim_respects_deferral_committed_after_page_read(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    inbox = await queue_request.get(Inbox)
+    base = await queue_request.get(InboxProcessor)
+    first = member_observed
+    second = member_update(first)
+    ready = replace(member_update(second), guild_id="99")
+    row = InboxDeliveryModel
+
+    async with session.begin():
+        for item in (first, second, ready):
+            await inbox.add(item, subscription=COMMAND)
+
+    observed: list[BaseIntegrationEvent] = []
+
+    async def handle(event: BaseIntegrationEvent) -> None:
+        observed.append(event)
+
+    processor = replace(base, _handle=handle)
+    selector = processor.selector
+    page = await selector.read(processor._reader, None)
+
+    assert [key.queue_key for _, key in page.heads] == [first.guild_id, ready.guild_id]
+    selector.load(page)
+
+    async with session.begin():
+        await session.execute(
+            update(row)
+            .where(row.event_id == first.event_id)
+            .values(next_attempt_at=func.now() + timedelta(hours=1))
+        )
+
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() is None
+    assert observed == [ready]
+
+    async with session.begin():
+        await session.execute(
+            update(row)
+            .where(row.event_id == first.event_id)
+            .values(next_attempt_at=None)
+        )
+
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert await processor.process_next() == MessageStatus.PROCESSED
+    assert observed == [ready, first, second]

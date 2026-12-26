@@ -46,6 +46,9 @@ interval_seconds = 10
 [inbox]
 connection_setup_timeout_seconds = 2
 candidate_batch_size = 16
+candidate_statement_timeout_ms = 150
+candidate_scan_budget_ms = 1000
+candidate_retry_interval_ms = 50
 candidate_ttl_ms = 1000
 max_candidate_rounds = 2
 max_consecutive_claims = 8

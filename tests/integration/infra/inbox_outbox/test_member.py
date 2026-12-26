@@ -27,7 +27,7 @@ from src.infra.adapters.inbox_outbox.message import (
     InboxSubscription,
     MessageStatus,
 )
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -87,7 +87,7 @@ async def _deliver(
         inbox,
         manager,
         handler.handle,
-        await request.get(InboxCandidateReader),
+        await request.get(InboxPageReader),
         selector=(await request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )
@@ -386,7 +386,7 @@ async def test_rollback_both_streams_and_snapshots(
             inbox,
             manager,
             fail,
-            await queue_request.get(InboxCandidateReader),
+            await queue_request.get(InboxPageReader),
             selector=(await queue_request.get(InboxSelectors)).command,
             subscription=COMMAND,
         ).process_next()
@@ -404,7 +404,7 @@ async def test_rollback_both_streams_and_snapshots(
         inbox,
         manager,
         handler.handle,
-        await queue_request.get(InboxCandidateReader),
+        await queue_request.get(InboxPageReader),
         selector=(await queue_request.get(InboxSelectors)).command,
         subscription=COMMAND,
     )

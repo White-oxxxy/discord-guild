@@ -6,6 +6,8 @@ from collections.abc import (
 )
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
+from math import ceil
+from time import monotonic
 
 from src.application.ports.transactional_manager import TransactionalManager
 from src.infra.adapters.inbox_outbox.candidates.models import (
@@ -15,16 +17,18 @@ from src.infra.adapters.inbox_outbox.candidates.models import (
 )
 from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.exception.inbox import (
+    InboxClaimTimeoutException,
     InboxMessageRejectedException,
     InvalidInboxCandidateBatchException,
 )
 from src.infra.adapters.inbox_outbox.message import (
     DeferralOutcome,
+    InboxScanOutcome,
     InboxSubscription,
     MessageStatus,
 )
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
-    InboxCandidateReader,
+    InboxPageReader,
 )
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.log.constants import LogType
@@ -38,26 +42,43 @@ from src.infra.db.availability import DatabaseFailure, DatabaseFailureClassifier
 logger = logging.getLogger(__name__)
 
 
+type InboxPollResult = MessageStatus | InboxScanOutcome | None
+
+
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
+class CandidateScan:
+    deadline: float
+    pages: int = 0
+
+
 @dataclass
 class InboxProcessor:
     _inbox: Inbox
     _transactional_manager: TransactionalManager
     _handle: Callable[[BaseIntegrationEvent], Awaitable[None]]
-    _reader: InboxCandidateReader
+    _reader: InboxPageReader
     selector: InboxCandidateSelector = field(kw_only=True)
     subscription: InboxSubscription = field(kw_only=True)
     _retry: TransactionRetry = field(default_factory=TransactionRetry, kw_only=True)
 
-    async def process_next(self) -> MessageStatus | None:
+    async def process_next(self) -> InboxPollResult:
         if self.subscription != self.selector.subscription:
             raise InvalidInboxCandidateBatchException()
 
         async with self.selector.gate:
-            return await self._retry.run(self._process_next)
+            settings = self.selector.buffer.settings
+            scan = CandidateScan(
+                deadline=monotonic() + settings.candidate_scan_budget_ms / 1000
+            )
+
+            return await self._retry.run(lambda: self._process_next(scan))
 
     async def process_with_recovery(
         self, *, delay_ms: int
-    ) -> MessageStatus | DeferralOutcome | None:
+    ) -> InboxPollResult | DeferralOutcome:
         metrics = self.selector.metrics
         timer = metrics.processing.time() if metrics is not None else nullcontext()
 
@@ -148,6 +169,15 @@ class InboxProcessor:
             async with self._transactional_manager.transaction():
                 yield
 
+        except InboxClaimTimeoutException:
+            if position is None or self._inbox.has_selection:
+                raise
+
+            self.selector.finish(position, processed=False)
+
+            if self.selector.metrics is not None:
+                self.selector.metrics.claim_timeouts.inc()
+
         except BaseException as error:
             failure = (
                 DatabaseFailureClassifier.classify(error)
@@ -164,30 +194,36 @@ class InboxProcessor:
                 elif direct:
                     selector.blocked = self._inbox.first_candidate
             else:
-                selector.reset()
-
-            if (
-                failure == DatabaseFailure.SERIALIZATION_CONFLICT
-                and selector.metrics is not None
-            ):
-                selector.metrics.conflicts.inc()
+                self._reset_after_failure(failure)
 
             raise
 
-    async def _process_next(self) -> MessageStatus | None:
+    def _reset_after_failure(self, failure: DatabaseFailure | None) -> None:
+        self.selector.reset()
+
+        metrics = self.selector.metrics
+        if failure == DatabaseFailure.SERIALIZATION_CONFLICT and metrics is not None:
+            metrics.conflicts.inc()
+
+    async def _process_next(self, scan: CandidateScan) -> InboxPollResult:
         selector = self.selector
-        pages = 0
+        settings = selector.buffer.settings
         searched_from_start = False
+        timed_out = False
 
         while True:
-            while (head := selector.first()) is not None:
-                position, key = head
+            remaining = ceil((scan.deadline - monotonic()) * 1000)
+            if remaining <= 0:
+                return InboxScanOutcome.BUDGET_EXHAUSTED
 
-                async with self._transaction(position=position):
-                    event = await self._inbox.claim(key)
-                    status = (
-                        await self._process_event(event) if event is not None else None
-                    )
+            if (head := selector.first()) is not None:
+                position, key = head
+                timeout_ms = min(remaining, settings.candidate_statement_timeout_ms)
+
+                status = await self._claim(position, key, timeout_ms)
+                if isinstance(status, InboxScanOutcome):
+                    timed_out = True
+                    continue
 
                 selector.finish(position, processed=status == MessageStatus.PROCESSED)
 
@@ -200,14 +236,21 @@ class InboxProcessor:
                 if status is not None:
                     return status
 
-            if pages == selector.max_batches or (
-                searched_from_start and selector.cursor is None
-            ):
-                return None
+                continue
 
             if selector.cursor is None:
+                if timed_out:
+                    return InboxScanOutcome.CLAIM_TIMEOUT
+
+                if searched_from_start:
+                    return None
+
                 searched_from_start = True
 
+            if scan.pages >= selector.max_batches:
+                return InboxScanOutcome.BUDGET_EXHAUSTED
+
+            scan.pages += 1
             result = await self._search()
 
             if result is None:
@@ -219,7 +262,23 @@ class InboxProcessor:
                 return result
 
             selector.load(result)
-            pages += 1
+
+    async def _claim(
+        self, position: CandidatePosition, key: InboxCandidate, timeout_ms: int
+    ) -> InboxPollResult:
+        async with self._transaction(position=position):
+            try:
+                event = await self._inbox.claim(key, timeout_ms=timeout_ms)
+            except BaseException:
+                self._inbox.reset_selection()
+                raise
+
+            if event is None:
+                return None
+
+            return await self._process_event(event)
+
+        return InboxScanOutcome.CLAIM_TIMEOUT
 
     async def _search(self) -> InboxCandidatePage | MessageStatus | None:
         selector = self.selector
@@ -230,8 +289,8 @@ class InboxProcessor:
         )
         blocked = selector.blocked
 
-        async with self._transaction(direct=direct):
-            if direct:
+        if direct:
+            async with self._transaction(direct=True):
                 first = await self._inbox.try_first(subscription=self.subscription)
 
                 if first is None:
@@ -242,7 +301,18 @@ class InboxProcessor:
 
                 blocked = first
 
+        self._inbox.reset_selection()
+
+        try:
             page = await selector.read(self._reader, blocked)
+        except BaseException as error:
+            failure = (
+                DatabaseFailureClassifier.classify(error)
+                if isinstance(error, Exception)
+                else None
+            )
+            self._reset_after_failure(failure)
+            raise
 
         selector.blocked = None
 

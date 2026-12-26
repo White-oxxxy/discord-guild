@@ -12,9 +12,16 @@ from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidatePage,
 )
 from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
-from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
-from src.infra.adapters.inbox_outbox.ports.candidate_reader import CANDIDATE_BATCH_SIZE
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.message import InboxSubscription
+from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
+    CANDIDATE_BATCH_SIZE,
+    InboxCandidateReader,
+)
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    CandidateScan,
+    InboxPollResult,
+    InboxProcessor,
+)
 from tests.ioc.database import inbox_settings
 
 MAX_CANDIDATE_BATCHES = 8
@@ -77,7 +84,8 @@ def make_selector(
 
 class BaselineProcessor(InboxProcessor):
     @override
-    async def _process_next(self) -> MessageStatus | None:
+    async def _process_next(self, scan: CandidateScan) -> InboxPollResult:
+        assert isinstance(self._reader, InboxCandidateReader)
         async with self._transactional_manager.transaction():
             first = await self._inbox.try_first(subscription=self.subscription)
 

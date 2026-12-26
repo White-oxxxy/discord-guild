@@ -35,6 +35,17 @@ class InboxConfigValidator:
             ),
             ("query_timeout_delay_ms", settings.query_timeout_delay_ms, 60000),
             ("candidate_batch_size", settings.candidate_batch_size, 64),
+            (
+                "candidate_statement_timeout_ms",
+                settings.candidate_statement_timeout_ms,
+                60000,
+            ),
+            ("candidate_scan_budget_ms", settings.candidate_scan_budget_ms, 60000),
+            (
+                "candidate_retry_interval_ms",
+                settings.candidate_retry_interval_ms,
+                60000,
+            ),
             ("candidate_ttl_ms", settings.candidate_ttl_ms, 60000),
             ("max_candidate_rounds", settings.max_candidate_rounds, 8),
             ("max_consecutive_claims", settings.max_consecutive_claims, 64),

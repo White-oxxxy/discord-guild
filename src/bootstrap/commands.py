@@ -9,6 +9,7 @@ from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.message import InboxScanOutcome
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
@@ -66,6 +67,8 @@ class InboxRunner:
 
                 if isinstance(result, CircuitBreakerSkipped):
                     delay = result.retry_after_seconds
+                elif isinstance(result, InboxScanOutcome):
+                    delay = self.settings.candidate_retry_interval_ms / 1000
                 elif result is None:
                     delay = self.settings.idle_interval_ms / 1000
                 else:

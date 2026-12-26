@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 from typing import override
 
+from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidate,
     InboxCandidatePage,
@@ -17,24 +18,28 @@ class SplitSearchProcessor(InboxProcessor):
 
     @override
     async def _search(self) -> InboxCandidatePage | MessageStatus | None:
+        assert isinstance(self._inbox, SQLAlchemyInboxAdapter)
+        reader = self._inbox._reader
         selector = self.selector
+        blocked = selector.blocked
+        direct = blocked is None and selector.cursor is None and selector.can_try_first
 
-        if (
-            not self.split
-            or selector.blocked is not None
-            or selector.cursor is not None
-            or not selector.can_try_first
-        ):
-            return await super()._search()
+        async with self._transaction(direct=direct):
+            if direct:
+                first = await self._inbox.try_first(subscription=self.subscription)
 
-        async with self._transaction(direct=True):
-            first = await self._inbox.try_first(subscription=self.subscription)
+                if first is None:
+                    return None
 
-            if first is None:
-                return None
+                if not isinstance(first, InboxCandidate):
+                    return await self._process_event(first)
 
-            if not isinstance(first, InboxCandidate):
-                return await self._process_event(first)
+                blocked = first
+
+            if not (direct and self.split):
+                page = await selector.read(reader, blocked)
+                selector.blocked = None
+                return page
 
         async with self._transaction():
-            return await selector.read(self._reader, first)
+            return await selector.read(reader, blocked)

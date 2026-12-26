@@ -4,7 +4,7 @@ from typing import override
 
 from sqlalchemy import ColumnElement, Subquery, func, select, tuple_
 from sqlalchemy.dialects.postgresql import distinct_on
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
 from src.infra.adapters.inbox_outbox.candidates.models import (
@@ -16,8 +16,10 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageSt
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     CANDIDATE_BATCH_SIZE,
     InboxCandidateReader,
+    InboxPageReader,
 )
 from src.infra.db.models.inbox import InboxDeliveryModel
+from src.infra.db.session import ReadSession
 
 
 def _has_deferred_predecessor() -> ColumnElement[bool]:
@@ -144,3 +146,29 @@ class SQLAlchemyInboxCandidateReader(InboxCandidateReader):
                 for item in rows
             ),
         )
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class SQLAlchemyInboxPageReader(InboxPageReader):
+    _sessions: async_sessionmaker[ReadSession]
+
+    @override
+    async def read_page(
+        self,
+        *,
+        subscription: InboxSubscription,
+        blocked: InboxCandidate | None,
+        cursor: InboxCandidateCursor | None,
+        size: int,
+    ) -> InboxCandidatePage:
+        async with self._sessions.begin() as session:
+            return await SQLAlchemyInboxCandidateReader(session).read_page(
+                subscription=subscription,
+                blocked=blocked,
+                cursor=cursor,
+                size=size,
+            )

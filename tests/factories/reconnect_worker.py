@@ -15,8 +15,11 @@ from src.bootstrap.commands import InboxRunner
 from src.bootstrap.config import load_process_config
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
-from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    InboxPollResult,
+    InboxProcessor,
+)
 from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
 from src.infra.config_loader import load_config
 from src.infra.db.settings import CockroachSettings
@@ -51,7 +54,7 @@ async def run(path: Path, *, mode: str) -> None:
 
     async def fixed(
         handler: ResilientInboxProcessor[InboxProcessor], *, delay_ms: int
-    ) -> MessageStatus | DeferralOutcome | None:
+    ) -> InboxPollResult | DeferralOutcome:
         return await handler._processor.process_with_recovery(delay_ms=delay_ms)
 
     guard = (

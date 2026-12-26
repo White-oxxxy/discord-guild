@@ -5,8 +5,11 @@ from src.infra.adapters.circuit_breaker.breaker import (
     CircuitBreaker,
     CircuitBreakerSkipped,
 )
-from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
-from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.message import DeferralOutcome
+from src.infra.adapters.inbox_outbox.processors.inbox import (
+    InboxPollResult,
+    InboxProcessor,
+)
 
 InboxCircuitBreaker = NewType("InboxCircuitBreaker", CircuitBreaker)
 
@@ -22,7 +25,7 @@ class ResilientInboxProcessor[T: InboxProcessor]:
 
     async def process_next(
         self, *, delay_ms: int
-    ) -> MessageStatus | DeferralOutcome | CircuitBreakerSkipped | None:
+    ) -> InboxPollResult | DeferralOutcome | CircuitBreakerSkipped:
         metrics = self._processor.selector.metrics
 
         try:

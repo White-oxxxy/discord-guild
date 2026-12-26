@@ -15,6 +15,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import (
+    DBAPIError,
     IntegrityError,
     SQLAlchemyError,
 )
@@ -27,6 +28,7 @@ from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidateCursor,
 )
 from src.infra.adapters.inbox_outbox.exception.inbox import (
+    InboxClaimTimeoutException,
     InboxMessageAlreadyExistException,
     InboxMessageConflictException,
     InboxMessageNotFoundException,
@@ -205,8 +207,50 @@ class SQLAlchemyInboxAdapter(Inbox):
         return event if event is not None else self.first_candidate
 
     @override
-    async def claim(self, candidate: InboxCandidate) -> BaseIntegrationEvent | None:
+    async def claim(
+        self, candidate: InboxCandidate, *, timeout_ms: int | None = None
+    ) -> BaseIntegrationEvent | None:
         self.reset_selection()
+
+        if timeout_ms is None:
+            return await self._claim_candidate(candidate)
+
+        previous = await self._session.execute(
+            select(func.current_setting("statement_timeout"))
+        )
+        current = int(previous.scalar_one())
+        change = current == 0 or current > timeout_ms
+
+        if change:
+            await self._set_statement_timeout(timeout_ms)
+
+        try:
+            event = await self._claim_candidate(candidate)
+        except DBAPIError as error:
+            if (
+                not error.connection_invalidated
+                and error.orig is not None
+                and getattr(error.orig, "sqlstate", None) == "57014"
+                and getattr(error.orig.__cause__, "message", None)
+                == "query execution canceled due to statement timeout"
+            ):
+                raise InboxClaimTimeoutException() from error
+
+            raise
+
+        if change:
+            await self._set_statement_timeout(current)
+
+        return event
+
+    async def _set_statement_timeout(self, timeout_ms: int) -> None:
+        await self._session.execute(
+            select(func.set_config("statement_timeout", f"{timeout_ms}ms", True))
+        )
+
+    async def _claim_candidate(
+        self, candidate: InboxCandidate
+    ) -> BaseIntegrationEvent | None:
         row = InboxDeliveryModel
         head = (
             select(row.id)
