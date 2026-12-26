@@ -2,13 +2,13 @@ import asyncio
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 
-from src.infra.adapters.inbox_outbox.candidate import (
+from src.infra.adapters.inbox_outbox.candidates.buffer import InboxCandidateBuffer
+from src.infra.adapters.inbox_outbox.candidates.models import (
     CandidatePosition,
     InboxCandidate,
     InboxCandidateCursor,
     InboxCandidatePage,
 )
-from src.infra.adapters.inbox_outbox.candidate_buffer import InboxCandidateBuffer
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InvalidInboxCandidateBatchException,
 )

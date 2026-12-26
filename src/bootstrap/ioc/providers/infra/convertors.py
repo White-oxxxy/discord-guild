@@ -19,12 +19,14 @@ from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
 from src.infra.adapters.inbox_outbox.convertors.outbox.integration import (
     OutboxMessageIntegrationEventConvertor,
 )
-from src.infra.adapters.inbox_outbox.history_validator import HistoryEventValidator
 from src.infra.adapters.inbox_outbox.mappers import (
     InboxEventMapper,
     OutboxEventMapper,
 )
-from src.infra.adapters.inbox_outbox.validator import IntegrationEventValidator
+from src.infra.adapters.inbox_outbox.validators.history import HistoryEventValidator
+from src.infra.adapters.inbox_outbox.validators.integration import (
+    IntegrationEventValidator,
+)
 from src.infra.adapters.observations.base import ObservationValidator
 from src.infra.adapters.observations.coverage.convertor import (
     CoverageObservationConvertor,

@@ -9,7 +9,7 @@ from src.infra.adapters.inbox_outbox.exception.integration import (
     IntegrationEventConversionException,
 )
 from src.infra.adapters.inbox_outbox.message import InboxMessage, OutboxMessage
-from src.infra.adapters.inbox_outbox.validator import INTEGRATION_METADATA
+from src.infra.adapters.inbox_outbox.validators.integration import INTEGRATION_METADATA
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )

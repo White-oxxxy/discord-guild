@@ -14,9 +14,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from src.bootstrap.commands import InboxRunner
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )

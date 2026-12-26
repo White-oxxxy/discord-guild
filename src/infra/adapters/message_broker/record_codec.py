@@ -2,7 +2,7 @@ from confluent_kafka import Message
 from msgspec import DecodeError, msgpack
 
 from src.infra.adapters.inbox_outbox.quarantine import KafkaRecord
-from src.infra.adapters.inbox_outbox.quarantine_validator import KafkaRecordValidator
+from src.infra.adapters.inbox_outbox.validators.quarantine import KafkaRecordValidator
 from src.infra.adapters.message_broker.exception import (
     InvalidKafkaHeadersException,
     InvalidKafkaRecordException,

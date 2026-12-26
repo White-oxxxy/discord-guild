@@ -5,13 +5,13 @@ from time import monotonic
 from typing import override
 from uuid import UUID
 
-from src.infra.adapters.inbox_outbox.candidate import (
+from src.infra.adapters.inbox_outbox.candidates.buffer import InboxCandidateBuffer
+from src.infra.adapters.inbox_outbox.candidates.models import (
     CandidatePosition,
     InboxCandidate,
     InboxCandidatePage,
 )
-from src.infra.adapters.inbox_outbox.candidate_buffer import InboxCandidateBuffer
-from src.infra.adapters.inbox_outbox.candidate_selector import InboxCandidateSelector
+from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import CANDIDATE_BATCH_SIZE
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor

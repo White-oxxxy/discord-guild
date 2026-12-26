@@ -3,15 +3,15 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from time import monotonic
 
-from src.infra.adapters.inbox_outbox.candidate import (
+from src.infra.adapters.inbox_outbox.candidates.models import (
     CandidatePosition,
     InboxCandidate,
     InboxCandidatePage,
 )
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InvalidInboxCandidateBatchException,
 )
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.metrics.inbox import InboxMetrics
 
 

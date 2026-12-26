@@ -7,8 +7,8 @@ from src.infra.adapters.inbox_outbox.exception.integration import (
     IntegrationEventConversionException,
     IntegrationEventNotRegisteredException,
 )
-from src.infra.adapters.inbox_outbox.history_validator import HistoryEventValidator
 from src.infra.adapters.inbox_outbox.message import InboxMessage, OutboxMessage
+from src.infra.adapters.inbox_outbox.validators.history import HistoryEventValidator
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )

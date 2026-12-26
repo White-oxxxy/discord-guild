@@ -12,6 +12,7 @@ from src.bootstrap.commands import InboxRunner
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
 from src.infra.adapters.circuit_breaker.state import CircuitState
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
@@ -21,7 +22,6 @@ from src.infra.adapters.inbox_outbox.processors.resilient import (
     InboxCircuitBreaker,
     ResilientInboxProcessor,
 )
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.metrics.inbox import create_inbox_metrics
 from src.infra.config_loader import load_config
 from src.infra.exception import ConfigError

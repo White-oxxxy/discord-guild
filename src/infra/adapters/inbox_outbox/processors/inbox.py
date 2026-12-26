@@ -8,12 +8,12 @@ from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass, field
 
 from src.application.ports.transactional_manager import TransactionalManager
-from src.infra.adapters.inbox_outbox.candidate import (
+from src.infra.adapters.inbox_outbox.candidates.models import (
     CandidatePosition,
     InboxCandidate,
     InboxCandidatePage,
 )
-from src.infra.adapters.inbox_outbox.candidate_selector import InboxCandidateSelector
+from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageRejectedException,
     InvalidInboxCandidateBatchException,

@@ -1,7 +1,7 @@
 from dishka import Provider, Scope, provide
 
 from src.bootstrap.config import Config
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.message_broker.settings import (
     KafkaSettings,

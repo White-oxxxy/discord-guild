@@ -7,7 +7,7 @@ from src.infra.adapters.inbox_outbox.exception.quarantine import (
     QuarantineSourceException,
 )
 from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, ProcessingBarrier
-from src.infra.adapters.inbox_outbox.quarantine_validator import (
+from src.infra.adapters.inbox_outbox.validators.quarantine import (
     QuarantineRegistrationValidator,
 )
 from tests.factories.quarantine_record import kafka_record

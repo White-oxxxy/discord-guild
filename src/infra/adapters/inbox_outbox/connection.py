@@ -3,8 +3,8 @@ from dataclasses import dataclass
 from asyncpg import Connection
 from sqlalchemy.engine import AdaptedConnection
 
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import MessageStatus
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.db.exception import DatabaseConnectionTimeoutException
 
 

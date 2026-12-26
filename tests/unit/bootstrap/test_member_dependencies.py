@@ -46,7 +46,7 @@ from src.domain.validators.member_reconciliation import MemberReconciliationVali
 from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
     DirectoryEventConvertor,
 )
-from src.infra.adapters.inbox_outbox.history_validator import HistoryEventValidator
+from src.infra.adapters.inbox_outbox.validators.history import HistoryEventValidator
 from src.infra.adapters.observations.base import ObservationValidator
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 

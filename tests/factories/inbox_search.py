@@ -1,7 +1,10 @@
 from dataclasses import dataclass
 from typing import override
 
-from src.infra.adapters.inbox_outbox.candidate import InboxCandidate, InboxCandidatePage
+from src.infra.adapters.inbox_outbox.candidates.models import (
+    InboxCandidate,
+    InboxCandidatePage,
+)
 from src.infra.adapters.inbox_outbox.message import MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 

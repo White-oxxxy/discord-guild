@@ -1,7 +1,7 @@
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
-from src.infra.adapters.inbox_outbox.candidate import (
+from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidate,
     InboxCandidateCursor,
     InboxCandidatePage,

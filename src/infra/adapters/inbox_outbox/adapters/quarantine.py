@@ -22,10 +22,10 @@ from src.infra.adapters.inbox_outbox.quarantine import (
     QuarantineEntry,
     QuarantineStatus,
 )
-from src.infra.adapters.inbox_outbox.quarantine_validator import (
+from src.infra.adapters.inbox_outbox.subscriptions import InboxSubscriptionPolicy
+from src.infra.adapters.inbox_outbox.validators.quarantine import (
     QuarantineRegistrationValidator,
 )
-from src.infra.adapters.inbox_outbox.subscriptions import InboxSubscriptionPolicy
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )

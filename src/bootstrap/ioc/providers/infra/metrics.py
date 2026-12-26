@@ -4,9 +4,9 @@ from collections.abc import AsyncIterator
 from dishka import Provider, Scope, provide
 from prometheus_client import CollectorRegistry
 
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.processors.resilient import InboxCircuitBreaker
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.metrics.collector import CircuitMetricsCollector
 from src.infra.adapters.metrics.factory import (
     MetricsServer,

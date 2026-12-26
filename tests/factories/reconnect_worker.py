@@ -14,10 +14,10 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from src.bootstrap.commands import InboxRunner
 from src.bootstrap.config import load_process_config
 from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import DeferralOutcome, MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.config_loader import load_config
 from src.infra.db.settings import CockroachSettings
 

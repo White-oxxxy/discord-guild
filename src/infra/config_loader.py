@@ -21,8 +21,8 @@ from adaptix.load_error import (
 )
 from adaptix.struct_trail import get_trail
 
-from src.infra.adapters.inbox_outbox.config_validator import InboxConfigValidator
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.validator import InboxConfigValidator
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.config_validator import LoggingConfigValidator
 from src.infra.adapters.message_broker.config_validator import (

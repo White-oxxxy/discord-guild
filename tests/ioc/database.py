@@ -1,7 +1,7 @@
 from dishka import Provider, Scope, from_context, provide
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 
 
 def inbox_settings() -> InboxSettings:

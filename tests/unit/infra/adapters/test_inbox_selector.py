@@ -5,7 +5,7 @@ import pytest
 
 from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
-from src.infra.adapters.inbox_outbox.config_validator import InboxConfigValidator
+from src.infra.adapters.inbox_outbox.config.validator import InboxConfigValidator
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InvalidInboxCandidateBatchException,
 )

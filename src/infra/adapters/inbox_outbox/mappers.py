@@ -18,7 +18,9 @@ from src.infra.adapters.inbox_outbox.message import (
     InboxSubscription,
     OutboxMessage,
 )
-from src.infra.adapters.inbox_outbox.validator import IntegrationEventValidator
+from src.infra.adapters.inbox_outbox.validators.integration import (
+    IntegrationEventValidator,
+)
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )

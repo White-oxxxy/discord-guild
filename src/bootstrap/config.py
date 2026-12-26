@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.message_broker.settings import (
     KafkaSettings,

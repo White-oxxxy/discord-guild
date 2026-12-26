@@ -3,7 +3,7 @@ from ipaddress import ip_address
 from src.infra.adapters.circuit_breaker.config_validator import (
     CircuitBreakerConfigValidator,
 )
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.exception import ConfigError
 
 

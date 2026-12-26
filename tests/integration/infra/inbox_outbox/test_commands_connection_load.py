@@ -13,7 +13,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
-from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
+from src.infra.adapters.inbox_outbox.candidates.models import InboxCandidate
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor

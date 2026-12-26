@@ -2,7 +2,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from uuid import UUID
 
-from src.infra.adapters.inbox_outbox.candidate import InboxCandidate
+from src.infra.adapters.inbox_outbox.candidates.models import InboxCandidate
 from src.infra.adapters.inbox_outbox.message import DeferralOutcome, InboxSubscription
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,

@@ -8,12 +8,12 @@ from dishka import AsyncContainer
 from src.bootstrap.ioc.container import create_container
 from src.bootstrap.ioc.providers.infra.inbox_outbox import InboxSelectors
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreakerSkipped
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
 )
 from src.infra.adapters.inbox_outbox.processors.resilient import ResilientInboxProcessor
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.main import configure_logging

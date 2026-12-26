@@ -13,8 +13,9 @@ from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdap
 from src.infra.adapters.inbox_outbox.adapters.quarantine import (
     SQLAlchemyQuarantineAdapter,
 )
-from src.infra.adapters.inbox_outbox.candidate_buffer import InboxCandidateBuffer
-from src.infra.adapters.inbox_outbox.candidate_selector import InboxCandidateSelector
+from src.infra.adapters.inbox_outbox.candidates.buffer import InboxCandidateBuffer
+from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
+from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxCandidateReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
@@ -29,7 +30,6 @@ from src.infra.adapters.inbox_outbox.processors.resilient import (
     ResilientInboxProcessor,
 )
 from src.infra.adapters.inbox_outbox.processors.review import RejectedCommandReview
-from src.infra.adapters.inbox_outbox.settings import InboxSettings
 from src.infra.adapters.metrics.inbox import InboxMetrics
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
