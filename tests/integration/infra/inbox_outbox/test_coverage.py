@@ -2,17 +2,26 @@ from dataclasses import replace
 from datetime import timedelta
 from uuid import uuid4
 
+import pytest
 from dishka import AsyncContainer
+from sqlalchemy import select
 
+from src.application.command.coverage.check import HistoryCoverageCheck
+from src.application.ports.readers.directory_position.reader import (
+    DirectoryPositionReader,
+)
 from src.application.ports.transactional_manager import TransactionalManager
 from src.domain.aggregates.coverage.base import GuildHistoryCoverageAggregate
+from src.domain.aggregates.coverage.exception import InvalidHistoryRangeException
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.policies.coverage import HistoryCoveragePolicy
 from src.domain.values.coverage.base import GapStatus
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, ProcessingBarrier
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -22,6 +31,10 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     CollectionCoverageChangedIntegrationEvent,
 )
+from src.infra.adapters.observations.directory import DirectoryObservationHandler
+from src.infra.db.models.quarantine import InboxProcessingBarrierModel
+from src.infra.db.session import WriteSession
+from tests.factories.quarantine_record import kafka_record
 
 KEY = StreamKey(
     aggregate_type=AggregateType.GUILD_HISTORY_COVERAGE,
@@ -182,3 +195,145 @@ async def test_missing_first_version_rolls_back_stream_creation(
 
     async with manager.transaction():
         assert await store.find_stream(KEY) is not None
+
+
+@pytest.mark.parametrize(
+    ("barrier", "restricted"),
+    [
+        (ProcessingBarrier(scope=BarrierScope.GUILD, guild_id="11"), True),
+        (
+            ProcessingBarrier(
+                scope=BarrierScope.GUILD, guild_id="11", first_blocked_position=1
+            ),
+            True,
+        ),
+        (ProcessingBarrier(scope=BarrierScope.GUILD, guild_id="99"), False),
+        (ProcessingBarrier(scope=BarrierScope.PARTITION), True),
+        (ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True), True),
+        (ProcessingBarrier(scope=BarrierScope.STREAM), True),
+    ],
+)
+async def test_zero_checkpoint_respects_active_barriers_without_a_next_position(
+    queue_request: AsyncContainer,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+    barrier: ProcessingBarrier,
+    restricted: bool,
+) -> None:
+    session = await queue_request.get(WriteSession)
+    store = await queue_request.get(EventStore)
+    quarantine = await queue_request.get(Quarantine)
+    positions = await queue_request.get(DirectoryPositionReader)
+    check = await queue_request.get(HistoryCoverageCheck)
+    checkpoint = replace(coverage_changed, gap=None)
+    start = checkpoint.tracking_started_at
+    end = checkpoint.checked_through_at
+
+    await _deliver(queue_request, checkpoint)
+
+    async with session.begin():
+        identity = await store.find_stream(KEY)
+        assert identity is not None
+        coverage = GuildHistoryCoverageAggregate.rehydrate(await store.load(identity))
+        assert await check.covers(coverage, start_at=start, end_at=end)
+
+        await quarantine.register(
+            kafka_record(), error_code="schema", barriers=(barrier,)
+        )
+
+    async with session.begin():
+        assert await positions.applied_position(checkpoint.guild_id) == 0
+        assert (
+            await check.covers(coverage, start_at=start, end_at=end) is not restricted
+        )
+
+        with pytest.raises(InvalidHistoryRangeException):
+            await check.covers(coverage, start_at=start, end_at=start)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+async def test_only_applied_coverage_releases_its_own_unresolved_barrier(
+    queue_request: AsyncContainer,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+    version: int,
+) -> None:
+    session = await queue_request.get(WriteSession)
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(InboxProcessor)
+    quarantine = await queue_request.get(Quarantine)
+    pending = ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True)
+    explicit = ProcessingBarrier(scope=BarrierScope.PARTITION)
+    event = replace(coverage_changed, aggregate_version=version)
+    active = select(InboxProcessingBarrierModel.quarantine_id)
+
+    async with session.begin():
+        entry = await quarantine.register(
+            kafka_record(), error_code="schema", barriers=(pending,)
+        )
+        other = await quarantine.register(
+            replace(kafka_record(), offset=1), error_code="schema", barriers=(pending,)
+        )
+        hold = await quarantine.register(
+            replace(kafka_record(), offset=2), error_code="hold", barriers=(explicit,)
+        )
+        await inbox.add(event, subscription=InboxSubscription.COMMAND)
+        await quarantine.admit(entry, event=event)
+        await quarantine.admit(hold, event=event)
+        await quarantine.release_coverage(event)
+        assert set(await session.scalars(active)) == {entry.id, other.id, hold.id}
+
+    if version == 2:
+        assert await processor.process_next() is MessageStatus.FAILED
+
+        async with session.begin():
+            assert set(await session.scalars(active)) == {entry.id, other.id, hold.id}
+
+        await _deliver(queue_request, replace(coverage_changed, event_id=uuid4()))
+
+    assert await processor.process_next() is MessageStatus.PROCESSED
+
+    async with session.begin():
+        assert set(await session.scalars(active)) == {other.id, hold.id}
+
+
+async def test_coverage_release_rolls_back_with_the_domain_event(
+    queue_request: AsyncContainer,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+) -> None:
+    session = await queue_request.get(WriteSession)
+    inbox = await queue_request.get(Inbox)
+    quarantine = await queue_request.get(Quarantine)
+    handler = await queue_request.get(DirectoryObservationHandler)
+    store = await queue_request.get(EventStore)
+    pending = ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True)
+    active = select(InboxProcessingBarrierModel.quarantine_id)
+
+    async with session.begin():
+        entry = await quarantine.register(
+            kafka_record(), error_code="schema", barriers=(pending,)
+        )
+        await inbox.add(coverage_changed, subscription=InboxSubscription.COMMAND)
+        await quarantine.admit(entry, event=coverage_changed)
+
+    async with session.begin() as transaction:
+        event = await inbox.get_next_pending(subscription=InboxSubscription.COMMAND)
+        assert event == coverage_changed
+
+        await quarantine.release_coverage(replace(coverage_changed, stream_position=9))
+        assert await session.scalar(active) == entry.id
+
+        await handler.handle(coverage_changed)
+        assert await store.find_stream(KEY) is not None
+        assert await session.scalar(active) is None
+
+        await transaction.rollback()
+
+    async with session.begin():
+        assert await store.find_stream(KEY) is None
+        assert await session.scalar(active) == entry.id
+
+    processor = await queue_request.get(InboxProcessor)
+    assert await processor.process_next() is MessageStatus.PROCESSED
+
+    async with session.begin():
+        assert await store.find_stream(KEY) is not None
+        assert await session.scalar(active) is None

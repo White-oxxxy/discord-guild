@@ -85,6 +85,7 @@ class DirectorySyncCheck:
 
         items = await self._reader.items(start.observation, finish.observation)
         status: SyncStatus
+        position = None
 
         if items.conflict or items.processed_count > finish.item_count:
             status = "conflict"
@@ -93,19 +94,21 @@ class DirectorySyncCheck:
             status = "incomplete"
 
         else:
-            status = "matched"
+            position = await self._positions.confirmed_position(
+                start.observation.guild_id.value
+            )
+            status = "incomplete" if position is None else "matched"
 
         member_count = None
 
-        if status == "matched" and start.observation.scope == "members":
-            position = await self._positions.applied_position(
-                start.observation.guild_id.value
+        if (
+            position is not None
+            and start.observation.scope == "members"
+            and position >= finish.observation.stream_position
+        ):
+            member_count = await self._reader.member_count(
+                start.observation, finish.observation
             )
-
-            if position >= finish.observation.stream_position:
-                member_count = await self._reader.member_count(
-                    start.observation, finish.observation
-                )
 
         return DirectorySyncProgress(
             status=status,

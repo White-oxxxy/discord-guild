@@ -3,13 +3,14 @@ from decimal import Decimal
 from typing import override
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from src.application.ports.readers.directory_position.reader import (
     DirectoryPositionReader,
 )
 from src.domain.values.entity import EntityIdValue
+from src.infra.adapters.inbox_outbox.adapters.barrier import InboxBarrierQuery
 from src.infra.db.models.directory import (
     DirectoryObservationModel,
     DirectoryProgressModel,
@@ -25,14 +26,27 @@ from src.infra.db.models.member_audit import MemberAuditEvidenceModel
 class SQLAlchemyDirectoryPositionReader(DirectoryPositionReader):
     _session: AsyncSession
 
+    @staticmethod
+    def _position(guild_id: str) -> Select[Decimal]:
+        return select(DirectoryProgressModel.applied_position).where(
+            DirectoryProgressModel.guild_id == guild_id
+        )
+
     @override
     async def applied_position(self, guild_id: str) -> int:
-        statement = select(DirectoryProgressModel.applied_position).where(
-            DirectoryProgressModel.guild_id == guild_id
+        position = await self._session.scalar(self._position(guild_id))
+
+        return int(position) if position is not None else 0
+
+    @override
+    async def confirmed_position(self, guild_id: str) -> int | None:
+        applied = self._position(guild_id).scalar_subquery()
+        statement = select(func.coalesce(applied, Decimal(0))).where(
+            ~InboxBarrierQuery.restriction(guild_id)
         )
         position = await self._session.scalar(statement)
 
-        return int(position) if position is not None else 0
+        return int(position) if position is not None else None
 
     @override
     async def latest_member_position(self, guild_id: str, user_id: str) -> int:

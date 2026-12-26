@@ -1,5 +1,6 @@
 import logging
 from dataclasses import replace
+from typing import Literal
 from uuid import uuid4
 
 import pytest
@@ -21,7 +22,9 @@ from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, ProcessingBarrier
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -30,10 +33,14 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.history_coverage import (
+    CollectionCoverageChangedIntegrationEvent,
+)
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import finish_sync, member_update, role_update
+from tests.factories.quarantine_record import kafka_record
 from tests.fixtures.inbox_outbox import process_after_rollback
 
 
@@ -75,6 +82,71 @@ async def _progress(
         assert run.pull_events() == []
 
         return await check.evaluate(run)
+
+
+@pytest.mark.parametrize("scope", ["members", "roles"])
+async def test_sync_waits_for_the_last_relevant_barrier(
+    queue_request: AsyncContainer,
+    directory_sync: GuildDirectorySyncObservedIntegrationEvent,
+    coverage_changed: CollectionCoverageChangedIntegrationEvent,
+    scope: Literal["members", "roles"],
+) -> None:
+    manager = await queue_request.get(TransactionalManager)
+    positions = await queue_request.get(DirectoryPositionReader)
+    quarantine = await queue_request.get(Quarantine)
+    inbox = await queue_request.get(Inbox)
+    processor = await queue_request.get(InboxProcessor)
+    start = replace(directory_sync, scope=scope, stream_position=1)
+    finish = replace(finish_sync(start), stream_position=2)
+    matched = DirectorySyncProgress(
+        status="matched",
+        expected_count=0,
+        processed_count=0,
+        member_count=0 if scope == "members" else None,
+    )
+    incomplete = DirectorySyncProgress(
+        status="incomplete", expected_count=0, processed_count=0
+    )
+
+    await _deliver(queue_request, start)
+    await _deliver(queue_request, finish)
+
+    async with manager.transaction():
+        other = ProcessingBarrier(scope=BarrierScope.GUILD, guild_id="99")
+        await quarantine.register(
+            kafka_record(), error_code="schema", barriers=(other,)
+        )
+
+    assert await _progress(queue_request, start) == matched
+
+    async with manager.transaction():
+        pending = ProcessingBarrier(scope=BarrierScope.PARTITION, awaiting_route=True)
+
+        roles = replace(
+            coverage_changed,
+            aggregate_id=str(uuid4()),
+            event_id=uuid4(),
+            activity_family="roles",
+        )
+
+        for offset, event in enumerate((coverage_changed, roles), start=1):
+            entry = await quarantine.register(
+                replace(kafka_record(), offset=offset),
+                error_code="schema",
+                barriers=(pending,),
+            )
+            await inbox.add(event, subscription=InboxSubscription.COMMAND)
+            await quarantine.admit(entry, event=event)
+
+        assert (
+            await positions.applied_position(start.guild_id) == finish.stream_position
+        )
+
+    assert await _progress(queue_request, start) == incomplete
+    assert await processor.process_next() is MessageStatus.PROCESSED
+    assert await _progress(queue_request, start) == incomplete
+    assert await processor.process_next() is MessageStatus.PROCESSED
+    assert await _progress(queue_request, start) == matched
 
 
 async def test_empty_sync_and_conflicting_boundaries(

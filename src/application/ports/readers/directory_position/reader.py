@@ -10,6 +10,9 @@ class DirectoryPositionReader(Reader):
     async def applied_position(self, guild_id: str) -> int: ...
 
     @abstractmethod
+    async def confirmed_position(self, guild_id: str) -> int | None: ...
+
+    @abstractmethod
     async def latest_member_position(self, guild_id: str, user_id: str) -> int: ...
 
     @abstractmethod

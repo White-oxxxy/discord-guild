@@ -1,9 +1,12 @@
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
+from unittest.mock import Mock
 from uuid import uuid4
 
 import pytest
 from dishka import AsyncContainer
+from sqlalchemy import event as sqlalchemy_event
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -23,7 +26,9 @@ from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageSt
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import InboxPageReader
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
+from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
+from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, ProcessingBarrier
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
 )
@@ -44,10 +49,14 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
     CollectionCoverageChangedIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
-from src.infra.db.models.directory import DirectoryObservationModel
+from src.infra.db.models.directory import (
+    DirectoryObservationModel,
+    DirectoryProgressModel,
+)
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update, role_update
+from tests.factories.quarantine_record import kafka_record
 from tests.fixtures.inbox_outbox import process_after_rollback
 
 KEY = StreamKey(
@@ -70,6 +79,49 @@ async def _deliver(
         await inbox.add(event, subscription=InboxSubscription.COMMAND)
 
     assert await processor.process_next() == expected
+
+
+async def test_confirmation_reads_position_and_restrictions_in_one_statement(
+    queue_request: AsyncContainer,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    positions = await queue_request.get(DirectoryPositionReader)
+    quarantine = await queue_request.get(Quarantine)
+    maximum = 2**64 - 1
+
+    async with session.begin():
+        session.add(
+            DirectoryProgressModel(guild_id="11", applied_position=Decimal(maximum))
+        )
+
+    async with session.begin() as transaction:
+        barrier = ProcessingBarrier(scope=BarrierScope.GUILD, guild_id="11")
+        await quarantine.register(
+            kafka_record(), error_code="schema", barriers=(barrier,)
+        )
+        assert await positions.applied_position("11") == maximum
+        assert await positions.confirmed_position("11") is None
+
+        await transaction.rollback()
+
+    async with session.begin():
+        connection = await session.connection()
+        trace = Mock()
+        sqlalchemy_event.listen(
+            connection.sync_connection, "before_cursor_execute", trace
+        )
+
+        try:
+            assert await positions.confirmed_position("11") == maximum
+        finally:
+            sqlalchemy_event.remove(
+                connection.sync_connection, "before_cursor_execute", trace
+            )
+
+    trace.assert_called_once()
+    statement = trace.call_args.args[2]
+    assert "directory_progress" in statement
+    assert "inbox_processing_barriers" in statement
 
 
 async def test_checkpoint_waits_for_the_contiguous_prefix(

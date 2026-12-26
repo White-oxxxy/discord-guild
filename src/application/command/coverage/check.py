@@ -25,11 +25,12 @@ class HistoryCoverageCheck:
         if coverage.key is None:
             return False
 
-        position = await self._positions.applied_position(coverage.key.guild_id.value)
-
-        return HistoryCoveragePolicy.covers(
+        position = await self._positions.confirmed_position(coverage.key.guild_id.value)
+        covered = HistoryCoveragePolicy.covers(
             coverage,
             start_at=start_at,
             end_at=end_at,
             applied_position=position,
         )
+
+        return position is not None and covered
