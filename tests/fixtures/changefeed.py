@@ -11,8 +11,10 @@ from testcontainers.core.network import Network
 from testcontainers.core.wait_strategies import HttpWaitStrategy
 
 from src.infra.db.models.base import BaseModel
+from tests.factories.archive_cut.manifest import archive_prefix
+from tests.factories.archive_cut.storage import ChangefeedCuts
 from tests.factories.block_history import append, timestamp
-from tests.factories.changefeed import TABLES
+from tests.factories.changefeed import TABLES, manifest
 from tests.factories.inventory_refresh import InventoryRefresher
 from tests.factories.paged_inventory import export_inventory
 from tests.factories.s3_inventory import publish, storage
@@ -97,6 +99,68 @@ async def inventory_refresher(
     async with storage(endpoint) as client:
         await publish(client, first, checkpoint, initialize=True)
         yield InventoryRefresher(engine=engine, client=client, checkpoint=checkpoint)
+
+
+@pytest.fixture
+async def changefeed_cuts(
+    inventory_refresher: InventoryRefresher,
+) -> ChangefeedCuts:
+    return await ChangefeedCuts.open(
+        engine=inventory_refresher.engine,
+        feed=inventory_refresher.client,
+        archive=inventory_refresher.client,
+        checkpoint=inventory_refresher.checkpoint,
+        job_id=11,
+        generation=uuid4(),
+    )
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class ChangefeedFiles:
+    marker: str
+    files: dict[str, str]
+
+
+@pytest.fixture
+async def versioned_cuts(changefeed_cuts: ChangefeedCuts) -> ChangefeedCuts:
+    await enable_versioning(changefeed_cuts.feed)
+    return changefeed_cuts
+
+
+async def seed_changefeed(cuts: ChangefeedCuts, start: int, end: int) -> str:
+    prefix = f"{archive_prefix(cuts.origin.generation)}2026-12-27/"
+    marker = f"{prefix}999999.RESOLVED"
+    if start == 0:
+        (await cuts.feed.put(marker, content=b'{"resolved":"9999"}')).raise_for_status()
+
+    for number in range(start, end):
+        key = f"{prefix}{number:06d}-domain_events-1.ndjson"
+        data = ('{"id":%d}' % number).encode().ljust(4095, b" ") + b"\n"
+        (await cuts.feed.put(key, content=data)).raise_for_status()
+
+    return marker
+
+
+@pytest.fixture
+async def changefeed_files(changefeed_cuts: ChangefeedCuts) -> ChangefeedFiles:
+    prefix = f"{archive_prefix(changefeed_cuts.origin.generation)}2026-12-27/"
+    marker = f"{prefix}00003.RESOLVED"
+    files = {
+        f"{prefix}00001-domain_events-1.ndjson": b'{"id": 1}\n',
+        f"{prefix}00002-event_sequence_entries-1.ndjson": b'{"id": 2}\n',
+    }
+
+    client = changefeed_cuts.feed
+    for key, body in files.items():
+        (await client.put(key, content=body)).raise_for_status()
+
+    resolved = b'{"resolved":"9223372036854775807.0000000000"}'
+    (await client.put(marker, content=resolved)).raise_for_status()
+    return ChangefeedFiles(marker=marker, files=manifest(files))
 
 
 @pytest.fixture
