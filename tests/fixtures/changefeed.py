@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -19,6 +20,7 @@ from tests.factories.archive_cut.storage import ChangefeedCuts
 from tests.factories.block_history import append, timestamp
 from tests.factories.changefeed import TABLES, manifest
 from tests.factories.inventory_cleanup import CleanupResult
+from tests.factories.inventory_failover.timing import FailoverSettings
 from tests.factories.inventory_refresh import InventoryRefresher
 from tests.factories.paged_inventory import export_inventory
 from tests.factories.s3_inventory import publish, storage
@@ -184,6 +186,19 @@ async def changefeed_files(changefeed_cuts: ChangefeedCuts) -> ChangefeedFiles:
     resolved = b'{"resolved":"9223372036854775807.0000000000"}'
     (await client.put(marker, content=resolved)).raise_for_status()
     return ChangefeedFiles(marker=marker, files=manifest(files))
+
+
+@pytest.fixture
+def failover_settings() -> FailoverSettings:
+    if os.getenv("GUILD_INVENTORY_FAILOVER_TIMING") == "1":
+        return FailoverSettings()
+
+    return FailoverSettings(
+        poll_interval=0.25,
+        renew_interval=0.25,
+        silence_timeout=1,
+        jitter=0,
+    )
 
 
 @pytest.fixture
