@@ -17,3 +17,4 @@ AGENTS.md
 pyrightconfig.json
 .pre-commit-config.yaml
 .load-results
+**/.guild-inventory-*
