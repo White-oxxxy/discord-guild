@@ -4,6 +4,7 @@ pytest_plugins = (
     "tests.fixtures.kafka",
     "tests.fixtures.event_transport",
     "tests.fixtures.db",
+    "tests.fixtures.changefeed",
     "tests.fixtures.sql_cluster",
     "tests.fixtures.history",
     "tests.fixtures.inbox_outbox",
