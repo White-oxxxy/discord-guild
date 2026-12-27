@@ -1,20 +1,24 @@
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timedelta
+from email.utils import format_datetime
 from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from httpx2 import AsyncClient
+from httpx2 import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.network import Network
 from testcontainers.core.wait_strategies import HttpWaitStrategy
 
 from src.infra.db.models.base import BaseModel
+from tests.factories.archive_cut.cleanup import ArchiveCollector
 from tests.factories.archive_cut.manifest import archive_prefix
 from tests.factories.archive_cut.storage import ChangefeedCuts
 from tests.factories.block_history import append, timestamp
 from tests.factories.changefeed import TABLES, manifest
+from tests.factories.inventory_cleanup import CleanupResult
 from tests.factories.inventory_refresh import InventoryRefresher
 from tests.factories.paged_inventory import export_inventory
 from tests.factories.s3_inventory import publish, storage
@@ -129,6 +133,25 @@ class ChangefeedFiles:
 async def versioned_cuts(changefeed_cuts: ChangefeedCuts) -> ChangefeedCuts:
     await enable_versioning(changefeed_cuts.feed)
     return changefeed_cuts
+
+
+async def collect_archive(
+    cuts: ChangefeedCuts,
+    now: datetime,
+    *,
+    grace: timedelta = timedelta(hours=1),
+    page_size: int = 1,
+) -> CleanupResult:
+    async def set_time(response: Response) -> None:
+        if str(response.request.url) == cuts.url:
+            response.headers["date"] = format_datetime(now, usegmt=True)
+
+    cuts.archive.event_hooks["response"].append(set_time)
+    try:
+        collector = ArchiveCollector(cuts=cuts, grace=grace, page_size=page_size)
+        return await collector.run()
+    finally:
+        cuts.archive.event_hooks["response"].remove(set_time)
 
 
 async def seed_changefeed(cuts: ChangefeedCuts, start: int, end: int) -> str:
