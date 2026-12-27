@@ -1,4 +1,5 @@
 from src.infra.db.models import (
+    checkpoint,
     directory,
     event_store,
     inbox,
@@ -11,6 +12,7 @@ from src.infra.db.models import (
 )
 
 __all__ = [
+    "checkpoint",
     "directory",
     "event_store",
     "inbox",

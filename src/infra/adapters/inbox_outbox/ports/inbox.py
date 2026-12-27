@@ -23,6 +23,14 @@ class Inbox(ABC):
     ) -> None: ...
 
     @abstractmethod
+    async def add_if_new(
+        self,
+        event: BaseIntegrationEvent,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool: ...
+
+    @abstractmethod
     async def get_next_pending(
         self,
         *,

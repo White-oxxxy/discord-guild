@@ -82,6 +82,24 @@ class SQLAlchemyInboxAdapter(Inbox):
         *,
         subscription: InboxSubscription,
     ) -> None:
+        await self._add(event, subscription, only_new=False)
+
+    @override
+    async def add_if_new(
+        self,
+        event: BaseIntegrationEvent,
+        *,
+        subscription: InboxSubscription,
+    ) -> bool:
+        return await self._add(event, subscription, only_new=True)
+
+    async def _add(
+        self,
+        event: BaseIntegrationEvent,
+        subscription: InboxSubscription,
+        *,
+        only_new: bool,
+    ) -> bool:
         with event_log_context(
             event,
             operation="inbox.add",
@@ -92,7 +110,10 @@ class SQLAlchemyInboxAdapter(Inbox):
                 subscription=subscription,
             )
 
-            await self._store_message(message)
+            inserted = await self._store_message(message)
+
+            if only_new and not inserted:
+                return False
 
             for target in InboxSubscriptionPolicy.subscriptions(event, subscription):
                 delivery = (
@@ -126,7 +147,9 @@ class SQLAlchemyInboxAdapter(Inbox):
                     event_id=event.event_id
                 ) from err
 
-    async def _store_message(self, message: InboxMessage) -> None:
+            return True
+
+    async def _store_message(self, message: InboxMessage) -> bool:
         row = InboxMessageModel
         values = self._model_message_convertor.to_values(message)
         statement = (
@@ -137,12 +160,14 @@ class SQLAlchemyInboxAdapter(Inbox):
         )
 
         if await self._session.scalar(statement) is not None:
-            return
+            return True
 
         existing = select(row.event_id).filter_by(**values)
 
         if await self._session.scalar(existing) is None:
             raise InboxMessageConflictException(event_id=message.event_id)
+
+        return False
 
     @override
     async def get_next_pending(

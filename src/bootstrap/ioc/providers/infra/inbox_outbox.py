@@ -20,6 +20,9 @@ from src.infra.adapters.inbox_outbox.adapters.candidate_reader import (
     SQLAlchemyInboxCandidateReader,
     SQLAlchemyInboxPageReader,
 )
+from src.infra.adapters.inbox_outbox.adapters.checkpoint import (
+    SQLAlchemyKafkaCheckpointAdapter,
+)
 from src.infra.adapters.inbox_outbox.adapters.coverage_release import (
     SQLAlchemyCoverageBarrierAdapter,
 )
@@ -36,6 +39,7 @@ from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     InboxCandidateReader,
     InboxPageReader,
 )
+from src.infra.adapters.inbox_outbox.ports.checkpoint import KafkaCheckpointStore
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.ports.quarantine import (
@@ -56,6 +60,7 @@ from src.infra.adapters.inbox_outbox.processors.inbox import (
     EvidenceInboxProcessor,
     InboxProcessor,
 )
+from src.infra.adapters.inbox_outbox.processors.receipt import KafkaInboxWriter
 from src.infra.adapters.inbox_outbox.processors.resilient import (
     InboxCircuitBreaker,
     ResilientInboxProcessor,
@@ -96,6 +101,12 @@ class InboxSelectors:
 
 
 class QueueStorageProvider(Provider):
+    receipt = provide(KafkaInboxWriter, scope=Scope.REQUEST)
+    checkpoints = provide(
+        SQLAlchemyKafkaCheckpointAdapter,
+        provides=KafkaCheckpointStore,
+        scope=Scope.REQUEST,
+    )
     candidates = provide(
         SQLAlchemyInboxCandidateReader,
         provides=InboxCandidateReader,
