@@ -90,6 +90,9 @@ contract:
 integration:
     uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 
+inventory-cost:
+    GUILD_INVENTORY_COST=1 uv run --locked pytest -q -s --tb=short -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning tests/integration/infra/db/test_inventory_cost.py
+
 _stand-host:
     @test "{{os()}}" != macos || { echo 'Run load tests on the dedicated Linux host.' >&2; exit 1; }
 
