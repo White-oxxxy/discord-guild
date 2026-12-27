@@ -21,6 +21,8 @@ from src.infra.adapters.message_broker.factory import (
 )
 from src.infra.adapters.message_broker.headers import CollectorHeadersValidator
 from src.infra.adapters.message_broker.intake import QuarantineIntake
+from src.infra.adapters.message_broker.partitions.ownership import KafkaOwnership
+from src.infra.adapters.message_broker.partitions.reader import KafkaGroupReader
 from src.infra.adapters.message_broker.port import MessageBroker
 from src.infra.adapters.message_broker.producer import GuildKafkaProducer
 from src.infra.adapters.message_broker.quarantine import QuarantineRetryPolicy
@@ -100,6 +102,8 @@ class MessageBrokerProvider(Provider):
 
 
 class ConsumerProvider(Provider):
+    groups = provide(KafkaGroupReader, scope=Scope.APP)
+    ownership = provide(KafkaOwnership, scope=Scope.REQUEST)
     assignment = provide(KafkaAssignment, scope=Scope.APP)
     headers = provide(CollectorHeadersValidator, scope=Scope.APP)
     decoder = provide(CollectorRecordDecoder, scope=Scope.APP)

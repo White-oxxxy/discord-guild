@@ -47,6 +47,14 @@ metrics-exporter:
 commands:
     uv run --locked python -m src.bootstrap.commands
 
+[positional-arguments]
+kafka-checkpoint-report *args:
+    uv run --locked python -m src.bootstrap.checkpoint_report "$@"
+
+[positional-arguments]
+kafka-checkpoint-init *args:
+    uv run --locked python -m src.bootstrap.checkpoints "$@"
+
 scheduler:
     uv run --locked taskiq scheduler src.bootstrap.taskiq.scheduler:create_scheduler
 

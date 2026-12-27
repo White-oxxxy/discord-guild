@@ -14,6 +14,7 @@ from discord_python_common.kafka import topic_id_from_bits
 from dishka import AsyncContainer
 from faststream.confluent import KafkaBroker, Topic
 
+from src.bootstrap.checkpoints import initialize
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.quarantine import KafkaRecord
 from src.infra.adapters.message_broker.assignment import KafkaAssignment
@@ -26,6 +27,7 @@ from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
 from src.infra.adapters.message_broker.subscriber import KafkaConsumer
 from src.infra.adapters.message_broker.topology import KafkaRoutes
+from tests.factories.kafka import set_group_positions
 
 _INCOMING = ("discord.collector.directory.v1", "discord.collector.coverage.v1")
 _OUTGOING = tuple(
@@ -79,6 +81,11 @@ def transport_generation() -> str:
     return ".g2"
 
 
+@pytest.fixture
+def transport_partitions() -> int:
+    return 1
+
+
 def _bindings(kafka: str, names: tuple[str, ...], generation: str) -> str:
     admin = AdminClient({"bootstrap.servers": kafka})
     cluster = admin.describe_cluster().result(timeout=10)
@@ -106,6 +113,7 @@ topic_id = "{topic_id}"
 async def transport_group(
     kafka: str,
     transport_generation: str,
+    transport_partitions: int,
     schema_registry: str,
     config_path: Path,
     queue_request: AsyncContainer,
@@ -129,7 +137,7 @@ url = "{schema_registry}"
         await admin.start()
         existing = await admin.list_topics()
         topics = [
-            NewTopic(name + transport_generation, 1, 1)
+            NewTopic(name + transport_generation, transport_partitions, 1)
             for name in (
                 *_INCOMING,
                 *_OUTGOING,
@@ -153,6 +161,29 @@ async def incoming_group(
         + await asyncio.to_thread(_bindings, kafka, _INCOMING, transport_generation)
     )
     return transport_group
+
+
+@pytest.fixture
+def positioned_incoming_group(
+    kafka: str,
+    incoming_group: str,
+    transport_generation: str,
+    transport_partitions: int,
+) -> str:
+    positions = [
+        TopicPartition(name + transport_generation, partition, 0)
+        for name in _INCOMING
+        for partition in range(transport_partitions)
+    ]
+    set_group_positions(kafka, incoming_group, positions)
+
+    return incoming_group
+
+
+@pytest.fixture
+async def initialized_incoming_group(positioned_incoming_group: str) -> str:
+    await initialize(positioned_incoming_group)
+    return positioned_incoming_group
 
 
 @pytest.fixture

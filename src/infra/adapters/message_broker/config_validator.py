@@ -117,6 +117,12 @@ class KafkaConfigValidator:
         if settings.metadata_timeout_ms <= 0:
             raise ConfigError("Invalid kafka.metadata_timeout_ms")
 
+        if (
+            type(settings.assignment_max_attempts) is not int
+            or settings.assignment_max_attempts < 1
+        ):
+            raise ConfigError("Invalid kafka.assignment_max_attempts")
+
         if not settings.client_id.strip():
             raise ConfigError("Invalid kafka.client_id")
 

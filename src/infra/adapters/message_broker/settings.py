@@ -39,6 +39,7 @@ class KafkaSettings(KafkaSecuritySettings):
     topology: KafkaTopologyConfig | None = None
     metadata_refresh_ms: int = 10000
     metadata_timeout_ms: int = 10000
+    assignment_max_attempts: int = 3
     client_id: str = "discord-guild"
     group_id: str = "discord-guild-directory-v1"
     idle_interval_ms: int = 500
