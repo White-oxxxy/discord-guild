@@ -30,7 +30,7 @@ from src.infra.adapters.message_broker.routing import (
 def test_pinned_contracts() -> None:
     root = Path(convertor.__file__).parent
     manifest = tomllib.loads((root / "events.lock").read_text())
-    assert manifest["version"] == "1.9.0"
+    assert manifest["version"] == "1.10.0"
     assert sha256((root / "events.pb").read_bytes()).hexdigest() == manifest["sha256"]
     contracts = create_integration_event_type_map()
 
@@ -64,6 +64,7 @@ def test_pinned_contracts() -> None:
         "directory_sync",
         "coverage_changed",
         "member_snapshot",
+        "audit_departure",
     ],
 )
 def test_round_trip(request: pytest.FixtureRequest, fixture: str) -> None:

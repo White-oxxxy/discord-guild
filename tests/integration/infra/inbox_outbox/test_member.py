@@ -271,6 +271,8 @@ async def test_exit_and_reentry(
         assert isinstance(opened, GuildMemberSnapshotIntegrationEvent)
         assert isinstance(closed, GuildMembershipEndedIntegrationEvent)
         assert isinstance(returned, GuildMemberSnapshotIntegrationEvent)
+        assert closed.end_reason == "gateway"
+        assert closed.sync_id is None
         assert closed.end_observed_at == left.observed_at
         assert closed.left_at is None
         assert closed.membership_id == opened.membership_id != returned.membership_id

@@ -27,6 +27,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 )
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
+    GuildMembershipEndedIntegrationEvent,
     GuildMemberSnapshotIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
@@ -149,6 +150,21 @@ def member_snapshot() -> GuildMemberSnapshotIntegrationEvent:
         valid_from=datetime(2026, 12, 2, tzinfo=UTC),
         nickname="Alice",
         roles=GuildMemberRoles(role_ids=("33", "44")),
+    )
+
+
+@pytest.fixture
+def audit_departure(
+    member_snapshot: GuildMemberSnapshotIntegrationEvent,
+) -> GuildMembershipEndedIntegrationEvent:
+    return GuildMembershipEndedIntegrationEvent(
+        aggregate_id=member_snapshot.aggregate_id,
+        aggregate_version=member_snapshot.aggregate_version + 1,
+        guild_id=member_snapshot.guild_id,
+        user_id=member_snapshot.user_id,
+        membership_id=member_snapshot.membership_id,
+        end_observed_at=member_snapshot.valid_from + timedelta(hours=1),
+        end_reason="audit",
     )
 
 

@@ -1,5 +1,5 @@
 sha256 = "65024712013299a34f7620196b366546885c76998dc28e6d8eccd42f6219ac89"
-version = "1.9.0"
+version = "1.10.0"
 
 [events.v1]
 CollectionCoverageChangedIntegrationEvent = { source_context = "Collector", event_type = "collection.coverage.changed", aggregate_type = "CollectionCoverage" }

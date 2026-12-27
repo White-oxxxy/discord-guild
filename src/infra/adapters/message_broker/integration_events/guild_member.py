@@ -54,4 +54,4 @@ class GuildMembershipEndedIntegrationEvent(GuildMemberIntegrationEvent):
     event_type: Literal["guild.membership.ended"] = "guild.membership.ended"
     end_observed_at: datetime
     left_at: datetime | None = None
-    end_reason: Literal["gateway", "reconciliation"]
+    end_reason: Literal["gateway", "reconciliation", "audit"]

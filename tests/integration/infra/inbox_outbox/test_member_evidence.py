@@ -13,8 +13,13 @@ from src.application.ports.readers.directory_position.reader import (
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.application.ports.transactional_manager import TransactionalManager
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.event.member import GuildMemberLeftDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.values.member.base import Source
+from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
+    DirectoryEventConvertor,
+)
+from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
@@ -30,6 +35,10 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
     ObservedMemberRoles,
 )
+from src.infra.adapters.message_broker.integration_events.guild_member import (
+    GuildMembershipEndedIntegrationEvent,
+)
+from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 from tests.factories.observations import member_update
@@ -125,6 +134,9 @@ async def test_recover_departure_requires_unique_kick_and_rejoin(
     journal = await queue_request.get(MemberHistoryReader)
     store = await queue_request.get(EventStore)
     session = await queue_request.get(AsyncSession)
+    outgoing = await queue_request.get(OutboxEventMapper)
+    convertor = await queue_request.get(DirectoryEventConvertor)
+
     first = replace(
         member_observed, stream_position=1, joined_at=member_observed.observed_at
     )
@@ -188,7 +200,7 @@ async def test_recover_departure_requires_unique_kick_and_rejoin(
         assert restored.pull_events() == []
         ended = (
             await session.scalars(
-                select(OutboxMessageModel.payload).where(
+                select(OutboxMessageModel).where(
                     OutboxMessageModel.event_type == "guild.membership.ended"
                 )
             )
@@ -204,9 +216,21 @@ async def test_recover_departure_requires_unique_kick_and_rejoin(
         assert restored.joined_at == returned_at
         assert restored.roles is not None
         assert {role.value for role in restored.roles.ids} == {"55"}
+
         assert len(ended) == 1
-        assert ended[0]["end_reason"] == "reconciliation"
-        assert ended[0].get("left_at") is None
+        departure = outgoing.to_event(OutboxMessageModelConvertor.from_orm(ended[0]))
+        assert isinstance(departure, GuildMembershipEndedIntegrationEvent)
+        assert departure.end_reason == "audit"
+        assert departure.sync_id is None
+        assert departure.left_at is None
+        assert departure.end_observed_at == kick.observed_at != kick.audit_created_at
+        assert departure.membership_id == history[0].id != restored.membership_id
+
+        left = next(
+            event for event in history if isinstance(event, GuildMemberLeftDomainEvent)
+        )
+        assert convertor.from_departure(left) == departure
+
         assert await journal.latest_position("11") == 8
         facts = await journal.read_page("11", after=3, through=8, limit=5)
         assert [fact.action for fact in facts] == [
@@ -216,6 +240,9 @@ async def test_recover_departure_requires_unique_kick_and_rejoin(
             "joined",
             "initial",
         ]
+        assert facts[2].fact_id == departure.event_id == left.id
+        assert facts[2].event_id != departure.event_id
+
         for fact in facts[:3]:
             assert fact.membership_id == history[0].id
             assert fact.source == Source.AUDIT

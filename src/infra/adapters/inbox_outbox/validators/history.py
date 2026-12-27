@@ -1,9 +1,14 @@
+from uuid import UUID
+
 from src.application.command.validator import utc
 from src.infra.adapters.inbox_outbox.exception.integration import (
     IntegrationEventConversionException,
 )
 from src.infra.adapters.message_broker.integration_events.guild_history import (
     GuildHistoryIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.guild_member import (
+    GuildMembershipEndedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
     HistoryCoverageIntegrationEvent,
@@ -13,6 +18,19 @@ from src.infra.adapters.message_broker.integration_events.history_coverage impor
 
 
 class HistoryEventValidator:
+    def validate_departure(self, event: GuildMembershipEndedIntegrationEvent) -> None:
+        if event.end_reason == "reconciliation":
+            valid = isinstance(event.sync_id, UUID) and event.sync_id.int != 0
+
+        elif event.end_reason == "audit":
+            valid = event.sync_id is None and event.left_at is None
+
+        else:
+            valid = event.end_reason == "gateway" and event.sync_id is None
+
+        if not valid:
+            raise IntegrationEventConversionException(event_id=event.event_id)
+
     def validate_fact(self, event: GuildHistoryIntegrationEvent) -> None:
         if (
             event.revision < 1

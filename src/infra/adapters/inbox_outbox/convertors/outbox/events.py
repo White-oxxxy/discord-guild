@@ -13,7 +13,7 @@ from src.application.event.role import GuildRoleSnapshot
 from src.application.ports.event_bus import PublishedEvent
 from src.domain.event.member import GuildMemberLeftDomainEvent
 from src.domain.event.role import GuildRoleDeletedDomainEvent
-from src.domain.values.member.base import MemberRoles, Source
+from src.domain.values.member.base import MemberRoles
 from src.domain.values.profile.base import UNSET
 from src.infra.adapters.message_broker.integration_events.base import (
     BaseIntegrationEvent,
@@ -154,9 +154,7 @@ class DirectoryEventConvertor:
             link(
                 P.observation,
                 P.end_reason,
-                coercer=lambda observation: "gateway"
-                if observation.source == Source.GATEWAY
-                else "reconciliation",
+                coercer=attrgetter("source.value"),
             ),
             allow_unlinked_optional(P.ANY),
         ]

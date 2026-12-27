@@ -1,6 +1,7 @@
 import json
 from dataclasses import replace
 from typing import Literal
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -17,6 +18,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
 )
 from src.infra.adapters.message_broker.integration_events.guild_member import (
+    GuildMembershipEndedIntegrationEvent,
     GuildMemberSnapshotIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.history_coverage import (
@@ -50,6 +52,46 @@ def test_inbox_round_trip(
     assert (
         incoming.to_event(InboxMessageModelConvertor.from_delivery(delivery)) == event
     )
+
+
+def test_departure_sources(
+    outgoing: OutboxEventMapper,
+    audit_departure: GuildMembershipEndedIntegrationEvent,
+) -> None:
+    for event in (
+        audit_departure,
+        replace(audit_departure, end_reason="gateway"),
+        replace(audit_departure, end_reason="reconciliation", sync_id=uuid4()),
+    ):
+        message = outgoing.to_message(event)
+        assert outgoing.to_event(message) == event
+
+
+def test_invalid_departure_sources(
+    outgoing: OutboxEventMapper,
+    audit_departure: GuildMembershipEndedIntegrationEvent,
+) -> None:
+    for event in (
+        replace(audit_departure, end_reason="reconciliation"),
+        replace(audit_departure, end_reason="reconciliation", sync_id=UUID(int=0)),
+        replace(audit_departure, end_reason="gateway", sync_id=uuid4()),
+        replace(audit_departure, sync_id=uuid4()),
+        replace(audit_departure, left_at=audit_departure.end_observed_at),
+    ):
+        with pytest.raises(IntegrationEventConversionException):
+            outgoing.to_message(event)
+
+
+def test_stored_departure_without_sync_is_not_inferred_as_audit(
+    outgoing: OutboxEventMapper,
+    audit_departure: GuildMembershipEndedIntegrationEvent,
+) -> None:
+    message = outgoing.to_message(audit_departure)
+    message.payload["end_reason"] = "reconciliation"
+    message.payload.pop("sync_id", None)
+
+    with pytest.raises(IntegrationEventConversionException):
+        outgoing.to_event(message)
 
 
 def test_outbox_round_trip(
