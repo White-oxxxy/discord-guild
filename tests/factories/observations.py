@@ -3,6 +3,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
+    DirectoryObservation,
     GuildDirectorySyncObservedIntegrationEvent,
     GuildMemberObservedIntegrationEvent,
     GuildRoleObservedIntegrationEvent,
@@ -80,3 +81,51 @@ def finish_sync(
         item_count=item_count if failure_code is None else None,
         failure_code=failure_code,
     )
+
+
+def single_member_sync(
+    member: GuildMemberObservedIntegrationEvent,
+    *,
+    after: DirectoryObservation,
+) -> tuple[
+    GuildDirectorySyncObservedIntegrationEvent,
+    GuildMemberObservedIntegrationEvent,
+    GuildDirectorySyncObservedIntegrationEvent,
+]:
+    sync_id = uuid4()
+    observation_id = uuid4()
+    started_at = after.observed_at + timedelta(seconds=1)
+    observed_at = started_at + timedelta(seconds=1)
+
+    start = GuildDirectorySyncObservedIntegrationEvent(
+        aggregate_id=str(observation_id),
+        observation_id=observation_id,
+        accurate_at=started_at,
+        observed_at=started_at,
+        guild_id=member.guild_id,
+        source="reconciliation",
+        source_key=f"{sync_id}:started",
+        delivery="import",
+        stream_position=after.stream_position + 1,
+        sync_id=sync_id,
+        scope="members",
+        status="started",
+    )
+    snapshot = replace(
+        member_update(member),
+        action="snapshot",
+        source="reconciliation",
+        source_key=f"{sync_id}:member:{member.user_id}:snapshot",
+        delivery="import",
+        accurate_at=observed_at,
+        observed_at=observed_at,
+        stream_position=start.stream_position + 1,
+        sync_id=sync_id,
+        roles=member.roles,
+    )
+    finish = replace(
+        finish_sync(start, item_count=1),
+        stream_position=snapshot.stream_position + 1,
+    )
+
+    return start, snapshot, finish

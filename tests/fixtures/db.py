@@ -11,7 +11,7 @@ from dishka import AsyncContainer
 from sqlalchemy import make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.core.container import DockerContainer
-from testcontainers.core.wait_strategies import HttpWaitStrategy
+from testcontainers.core.wait_strategies import ExecWaitStrategy
 
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
@@ -28,6 +28,19 @@ async def event_models(container: AsyncContainer) -> DomainEventModelMapper:
     return await container.get(DomainEventModelMapper)
 
 
+def cockroach_server(command: str) -> DockerContainer:
+    ready = ExecWaitStrategy(
+        ["cockroach", "sql", "--insecure", "--host=localhost", "-e", "SELECT 1"]
+    )
+
+    return (
+        DockerContainer("cockroachdb/cockroach:v25.4.3")
+        .with_command(command)
+        .with_exposed_ports(26257)
+        .waiting_for(ready)
+    )
+
+
 @pytest.fixture(scope="session")
 def cockroach_url() -> Iterator[str]:
     if url := os.getenv("TEST_COCKROACH_URL"):
@@ -39,14 +52,10 @@ def cockroach_url() -> Iterator[str]:
         return
 
     sql_memory = "1GiB" if os.getenv("GUILD_LOAD_TESTS") == "1" else "256MiB"
-    database = (
-        DockerContainer("cockroachdb/cockroach:v25.4.3")
-        .with_command(
-            "start-single-node --insecure --store=type=mem,size=1GiB --cache=128MiB "
-            f"--max-sql-memory={sql_memory}"
-        )
-        .with_exposed_ports(26257, 8080)
-        .waiting_for(HttpWaitStrategy(8080, "/health?ready=1"))
+    database = cockroach_server(
+        "start-single-node --insecure --external-io-dir=/tmp/guild-backups "
+        "--store=type=mem,size=1GiB --cache=128MiB "
+        f"--max-sql-memory={sql_memory}"
     )
 
     with database:
