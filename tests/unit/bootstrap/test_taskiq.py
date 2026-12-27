@@ -229,8 +229,7 @@ async def test_worker_skips_disabled_metrics(monkeypatch: pytest.MonkeyPatch) ->
 
     with (
         patch.object(worker, "_check_topics"),
-        patch.object(broker.AIOKafkaConsumer, "start"),
-        patch.object(broker.AIOKafkaConsumer, "stop"),
+        patch.object(broker, "AIOKafkaConsumer", autospec=True) as consumer,
         patch.object(MetricsServerFactory, "create") as create,
     ):
         try:
@@ -238,6 +237,8 @@ async def test_worker_skips_disabled_metrics(monkeypatch: pytest.MonkeyPatch) ->
             create.assert_not_called()
         finally:
             await worker.shutdown()
+
+        consumer.return_value.stop.assert_awaited_once()
 
 
 @pytest.mark.parametrize("path", ["config/config.toml", "config/docker.toml"])
