@@ -1,16 +1,24 @@
 from dataclasses import dataclass
-from typing import cast
+from functools import partial
+from typing import TYPE_CHECKING, cast
 
 from confluent_kafka.admin import AdminClient
 from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
 from faststream.confluent import KafkaBroker
 from faststream.confluent.helpers.config import ConfluentConfig
 
+from src.infra.adapters.message_broker.partitions.types import AcquirePartitions
 from src.infra.adapters.message_broker.settings import (
     KafkaSettings,
     SchemaRegistrySettings,
 )
+from src.infra.adapters.message_broker.subscriber import (
+    KafkaConsumer,
+)
 from src.infra.exception import ConfigError
+
+if TYPE_CHECKING:
+    from src.infra.adapters.message_broker.assignment import KafkaAssignment
 
 
 def _security_config(settings: KafkaSettings) -> ConfluentConfig:
@@ -57,6 +65,23 @@ class KafkaBrokerFactory:
             allow_auto_create_topics=False,
             enable_idempotence=outgoing and settings.enable_idempotence,
             acks=settings.acks,
+        )
+
+    @staticmethod
+    def configure_consumer(
+        broker: KafkaBroker,
+        assignment: KafkaAssignment,
+        *,
+        acquire: AcquirePartitions | None = None,
+    ) -> None:
+        config = broker.config.broker_config
+        config.builder = partial(
+            KafkaConsumer,
+            config=config.connection_config,
+            admin_service=config.admin,
+            logger=config.logger,
+            assignment=assignment,
+            acquire=acquire,
         )
 
 

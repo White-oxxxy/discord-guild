@@ -2,7 +2,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import pytest
@@ -12,16 +12,19 @@ from confluent_kafka.admin import AdminClient
 from confluent_kafka.schema_registry import AsyncSchemaRegistryClient
 from discord_python_common.kafka import topic_id_from_bits
 from dishka import AsyncContainer
+from faststream.confluent import KafkaBroker, Topic
 
 from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.inbox_outbox.quarantine import KafkaRecord
 from src.infra.adapters.message_broker.assignment import KafkaAssignment
+from src.infra.adapters.message_broker.factory import KafkaBrokerFactory
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
 from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
+from src.infra.adapters.message_broker.subscriber import KafkaConsumer
 from src.infra.adapters.message_broker.topology import KafkaRoutes
 
 _INCOMING = ("discord.collector.directory.v1", "discord.collector.coverage.v1")
@@ -29,6 +32,46 @@ _OUTGOING = tuple(
     f"discord.guilddirectory.{name}.v1"
     for name in ("channels", "roles", "profiles", "members")
 )
+
+
+@pytest.fixture
+def kafka_assignment() -> KafkaAssignment:
+    routes = Mock(spec=KafkaRoutes, cluster_id="cluster")
+    return KafkaAssignment(_routes=routes, _metadata=Mock())
+
+
+@pytest.fixture
+def kafka_driver(kafka_assignment: KafkaAssignment) -> Mock:
+    driver = Mock(spec=Consumer)
+    driver.cluster_id.return_value = "cluster"
+    kafka_assignment.assign(driver, [TopicPartition("directory", i) for i in (0, 1)])
+
+    return driver
+
+
+@pytest.fixture
+async def kafka_subscriber(
+    kafka_assignment: KafkaAssignment, kafka_driver: Mock
+) -> AsyncIterator[KafkaConsumer]:
+    broker = KafkaBroker(allow_auto_create_topics=False)
+    KafkaBrokerFactory.configure_consumer(broker, kafka_assignment)
+
+    with patch(
+        "faststream.confluent.helpers.client.Consumer", return_value=kafka_driver
+    ):
+        client = broker.config.broker_config.builder(
+            Topic("directory"),
+            partitions=(),
+            group_id="guild",
+            enable_auto_commit=False,
+            auto_offset_reset="earliest",
+        )
+
+    assert isinstance(client, KafkaConsumer)
+    try:
+        yield client
+    finally:
+        await client.stop()
 
 
 @pytest.fixture
