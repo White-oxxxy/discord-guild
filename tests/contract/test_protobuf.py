@@ -89,6 +89,24 @@ def test_profile_presence(
     assert IntegrationEventConvertor.from_dict(data, type(event)) == event
 
 
+def test_member_route_covers_entire_sync_and_history() -> None:
+    router = KafkaEventRouter()
+
+    assert set(router.event_types("discord.guilddirectory.members.v1")) == {
+        "guild.history.coverage_changed",
+        "guild.member.snapshot",
+        "guild.member_role.recorded",
+        "guild.member_sync.started",
+        "guild.member_sync.completed",
+        "guild.member_sync.failed",
+        "guild.membership.ended",
+        "guild.membership.recorded",
+    }
+
+    with pytest.raises(KafkaRoutingError):
+        router.event_types("discord.guilddirectory.unknown.v1")
+
+
 def test_routing(member_observed: GuildMemberObservedIntegrationEvent) -> None:
     router = KafkaEventRouter()
     assert router.route(member_observed) == ("discord.collector.directory.v1", "11")

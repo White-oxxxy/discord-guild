@@ -21,6 +21,7 @@ from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdap
 from src.infra.adapters.inbox_outbox.exception.inbox import (
     InboxMessageConflictException,
 )
+from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
@@ -39,18 +40,26 @@ from src.infra.adapters.message_broker.integration_events.base import (
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     GuildMemberObservedIntegrationEvent,
 )
+from src.infra.adapters.message_broker.integration_events.discord_profile import (
+    DiscordProfileSnapshotIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.guild_history import (
     GuildMemberRoleRecordedIntegrationEvent,
     GuildMembershipRecordedIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.guild_member import (
+    GuildMembershipEndedIntegrationEvent,
     GuildMemberSnapshotIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.guild_role import (
+    GuildRoleSnapshotIntegrationEvent,
 )
 from src.infra.adapters.message_broker.producer import GuildKafkaProducer
 from src.infra.adapters.message_broker.record_codec import KafkaRecordCodec
 from src.infra.adapters.message_broker.record_decoder import CollectorRecordDecoder
 from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.message_broker.schema_registry import SchemaRegistryCodec
+from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 
@@ -219,6 +228,8 @@ async def test_only_allowed_outbox_events_are_published(
     outgoing_group: str,
     queue_request: AsyncContainer,
     member_snapshot: GuildMemberSnapshotIntegrationEvent,
+    audit_departure: GuildMembershipEndedIntegrationEvent,
+    profile_snapshot: DiscordProfileSnapshotIntegrationEvent,
 ) -> None:
     session = await queue_request.get(AsyncSession)
     outbox = await queue_request.get(Outbox)
@@ -256,10 +267,12 @@ async def test_only_allowed_outbox_events_are_published(
         action="assigned",
     )
 
-    async with session.begin():
-        await outbox.add_many((fact, role, member_snapshot))
+    held = (fact, role, member_snapshot, audit_departure)
 
-    topic, key = KafkaEventRouter().route(member_snapshot)
+    async with session.begin():
+        await outbox.add_many((*held, profile_snapshot))
+
+    topic, key = KafkaEventRouter().route(profile_snapshot)
     topic += ".g2"
     consumer = AIOKafkaConsumer(
         topic, bootstrap_servers=kafka, auto_offset_reset="earliest"
@@ -267,7 +280,7 @@ async def test_only_allowed_outbox_events_are_published(
     async with create_container(process="outbox") as app, consumer:
         codec = await app.get(SchemaRegistryCodec)
         registration = SchemaRegistryCodec(codec.client, auto_register=True)
-        await registration.encode(topic, member_snapshot)
+        await registration.encode(topic, profile_snapshot)
         await app.get(KafkaBroker)
 
         with (
@@ -283,7 +296,7 @@ async def test_only_allowed_outbox_events_are_published(
         async with session.begin():
             status = await session.scalar(
                 select(OutboxMessageModel.status).where(
-                    OutboxMessageModel.event_id == member_snapshot.event_id
+                    OutboxMessageModel.event_id == profile_snapshot.event_id
                 )
             )
             assert status == MessageStatus.PENDING
@@ -303,7 +316,7 @@ async def test_only_allowed_outbox_events_are_published(
         async with session.begin():
             status = await session.scalar(
                 select(OutboxMessageModel.status).where(
-                    OutboxMessageModel.event_id == member_snapshot.event_id
+                    OutboxMessageModel.event_id == profile_snapshot.event_id
                 )
             )
             assert status == MessageStatus.PENDING
@@ -323,11 +336,12 @@ async def test_only_allowed_outbox_events_are_published(
         assert received.key == key.encode()
         assert isinstance(received.value, bytes)
         assert (
-            dict(received.headers)["event_id"] == str(member_snapshot.event_id).encode()
+            dict(received.headers)["event_id"]
+            == str(profile_snapshot.event_id).encode()
         )
         assert (
-            await codec.decode(topic, received.value, type(member_snapshot))
-            == member_snapshot
+            await codec.decode(topic, received.value, type(profile_snapshot))
+            == profile_snapshot
         )
 
         async with session.begin():
@@ -336,7 +350,56 @@ async def test_only_allowed_outbox_events_are_published(
                     OutboxMessageModel.status == MessageStatus.PENDING
                 )
             )
-            assert set(pending) == {fact.event_id, role.event_id}
+            assert set(pending) == {event.event_id for event in held}
+
+
+async def test_legacy_exit_stays_pending_without_blocking_role_delivery(
+    outgoing_group: str,
+    queue_request: AsyncContainer,
+    audit_departure: GuildMembershipEndedIntegrationEvent,
+    transport_generation: str,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    mapper = await queue_request.get(OutboxEventMapper)
+    outbox = await queue_request.get(Outbox)
+
+    legacy = mapper.to_message(audit_departure)
+    legacy.payload["end_reason"] = "reconciliation"
+    legacy.payload.pop("sync_id", None)
+    role = GuildRoleSnapshotIntegrationEvent(
+        aggregate_id=str(uuid4()),
+        aggregate_version=1,
+        guild_id=audit_departure.guild_id,
+        role_id="33",
+        name="Moderators",
+        position=0,
+        valid_from=audit_departure.end_observed_at,
+    )
+
+    async with session.begin():
+        session.add(OutboxMessageModelConvertor.to_orm(legacy))
+        await outbox.add(role)
+
+    topic, _ = KafkaEventRouter().route(role)
+
+    async with create_container(process="outbox") as app:
+        codec = await app.get(SchemaRegistryCodec)
+        registration = SchemaRegistryCodec(codec.client, auto_register=True)
+        await registration.encode(topic + transport_generation, role)
+
+        async with app() as request:
+            processor = await request.get(OutboxProcessor)
+            assert await processor.process_next() == MessageStatus.PUBLISHED
+            assert await processor.process_next() is None
+
+    async with session.begin():
+        rows = await session.scalars(select(OutboxMessageModel))
+        messages = {row.event_id: row for row in rows}
+
+        assert messages[role.event_id].status == MessageStatus.PUBLISHED
+        assert messages[legacy.event_id].status == MessageStatus.PENDING
+        assert messages[legacy.event_id].payload == legacy.payload
+        assert messages[legacy.event_id].published_at is None
 
 
 async def test_missing_schema_is_not_registered(

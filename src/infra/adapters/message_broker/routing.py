@@ -23,10 +23,15 @@ class KafkaEventRouter:
             raise KafkaRoutingError("Unexpected Protobuf descriptor checksum")
 
         self._routes: dict[tuple[str, str, int, str, str], tuple[str, list[str]]] = {}
+        self._event_types: dict[str, tuple[str, ...]] = {}
+
         for topic, route in catalog["topics"].items():
             version = topic.rsplit(".", 1)[1]
+            event_types: list[str] = []
+
             for name in route["events"]:
                 identity = catalog["events"][version][name]
+                event_types.append(identity["event_type"])
                 key = (
                     identity["source_context"],
                     identity["event_type"],
@@ -35,6 +40,16 @@ class KafkaEventRouter:
                     name,
                 )
                 self._routes[key] = topic, route["key_fields"]
+
+            self._event_types[topic] = tuple(event_types)
+
+    def event_types(self, topic: str) -> tuple[str, ...]:
+        events = self._event_types.get(topic)
+
+        if not events:
+            raise KafkaRoutingError("Unknown or empty Kafka topic")
+
+        return events
 
     def topics(self, contracts: set[str]) -> tuple[str, ...]:
         return tuple(

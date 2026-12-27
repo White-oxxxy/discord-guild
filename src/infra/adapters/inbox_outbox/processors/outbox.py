@@ -19,6 +19,8 @@ from src.infra.adapters.message_broker.routing import (
 
 logger = logging.getLogger(__name__)
 
+MEMBERS_TOPIC_ON_HOLD = "discord.guilddirectory.members.v1"
+
 
 @dataclass
 class OutboxProcessor:
@@ -30,10 +32,7 @@ class OutboxProcessor:
     async def process_next(self) -> MessageStatus | None:
         async with self._transactional_manager.transaction():
             event = await self._outbox.get_next_pending(
-                excluded_types=(
-                    "guild.membership.recorded",
-                    "guild.member_role.recorded",
-                ),
+                excluded_types=self._router.event_types(MEMBERS_TOPIC_ON_HOLD),
             )
 
             if event is None:

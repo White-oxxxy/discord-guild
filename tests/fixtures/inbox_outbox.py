@@ -25,6 +25,9 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     ObservedMemberRoles,
     ObservedProfileText,
 )
+from src.infra.adapters.message_broker.integration_events.discord_profile import (
+    DiscordProfileSnapshotIntegrationEvent,
+)
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberRoles,
     GuildMembershipEndedIntegrationEvent,
@@ -150,6 +153,19 @@ def member_snapshot() -> GuildMemberSnapshotIntegrationEvent:
         valid_from=datetime(2026, 12, 2, tzinfo=UTC),
         nickname="Alice",
         roles=GuildMemberRoles(role_ids=("33", "44")),
+    )
+
+
+@pytest.fixture
+def profile_snapshot(
+    member_snapshot: GuildMemberSnapshotIntegrationEvent,
+) -> DiscordProfileSnapshotIntegrationEvent:
+    return DiscordProfileSnapshotIntegrationEvent(
+        aggregate_id=str(uuid4()),
+        aggregate_version=1,
+        user_id=member_snapshot.user_id,
+        valid_from=member_snapshot.valid_from,
+        username="alice",
     )
 
 
