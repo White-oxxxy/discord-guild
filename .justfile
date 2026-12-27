@@ -104,6 +104,13 @@ integration:
 inventory-cost:
     GUILD_INVENTORY_COST=1 uv run --locked pytest -q -s --tb=short -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning tests/integration/infra/db/test_inventory_cost.py
 
+inventory-limits:
+    GUILD_INVENTORY_LIMITS=1 uv run --locked pytest -q -s --tb=short -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning tests/integration/infra/adapters/test_inventory_memory.py
+
+[positional-arguments]
+inventory-disk image:
+    GUILD_INVENTORY_IMAGE="$1" uv run --locked pytest -q --tb=short tests/integration/infra/adapters/test_inventory_disk.py
+
 _stand-host:
     @test "{{os()}}" != macos || { echo 'Run load tests on the dedicated Linux host.' >&2; exit 1; }
 
