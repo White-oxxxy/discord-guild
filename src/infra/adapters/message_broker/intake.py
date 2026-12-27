@@ -6,15 +6,26 @@ from functools import partial
 from confluent_kafka import Message
 
 from src.application.ports.transactional_manager import TransactionalManager
+from src.infra.adapters.inbox_outbox.checkpoint import KafkaCheckpoint
+from src.infra.adapters.inbox_outbox.convertors.checkpoint import (
+    KafkaCheckpointConvertor,
+)
+from src.infra.adapters.inbox_outbox.exception.checkpoint import (
+    StaleKafkaCheckpointException,
+)
 from src.infra.adapters.inbox_outbox.exception.quarantine import (
     QuarantinePendingException,
 )
+from src.infra.adapters.inbox_outbox.ports.checkpoint import KafkaCheckpointStore
 from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.quarantine import (
     KafkaRecord,
     ProcessingBarrier,
     QuarantineEntry,
     QuarantineStatus,
+)
+from src.infra.adapters.inbox_outbox.validators.checkpoint import (
+    KafkaCheckpointValidator,
 )
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.message_broker.assignment import KafkaAssignment
@@ -43,6 +54,7 @@ class QuarantineIntake:
     _records: KafkaRecordCodec
     _policy: QuarantineRetryPolicy
     _quarantine: Quarantine
+    _checkpoints: KafkaCheckpointStore
     _manager: TransactionalManager
     _retry: TransactionRetry
 
@@ -62,43 +74,38 @@ class QuarantineIntake:
             consumer_group=self._settings.group_id,
         )
 
-    async def lookup(self, record: KafkaRecord) -> QuarantineEntry | None:
-        entry = await self._retry.run(partial(self._find, record))
+    async def lookup(
+        self, record: KafkaRecord, generation: int
+    ) -> tuple[KafkaCheckpoint, QuarantineEntry | None]:
+        checkpoint, entry = await self._retry.run(
+            partial(self._find, record, generation)
+        )
 
         if entry is not None and entry.status is not QuarantineStatus.ADMITTED:
             raise QuarantinePendingException()
 
-        return entry
+        return checkpoint, entry
 
-    async def _find(self, record: KafkaRecord) -> QuarantineEntry | None:
-        async with self._manager.transaction():
-            return await self._quarantine.find(record)
-
-    async def confirm(
-        self,
-        record: KafkaRecord,
-        generation: int,
-        event: BaseIntegrationEvent,
-        *,
-        expected: QuarantineEntry | None = None,
-    ) -> None:
-        await self._assignment.revalidate(generation)
-        await self._retry.run(
-            partial(self._confirm, record, generation, event, expected)
+    async def _checkpoint(
+        self, record: KafkaRecord, generation: int
+    ) -> KafkaCheckpoint:
+        epoch = self._assignment.epoch(generation, (record.topic, record.partition))
+        checkpoint = await self._checkpoints.read(
+            KafkaCheckpointConvertor.to_partition(record)
         )
 
-    async def _confirm(
-        self,
-        record: KafkaRecord,
-        generation: int,
-        event: BaseIntegrationEvent,
-        expected: QuarantineEntry | None,
-    ) -> None:
+        if checkpoint is None or checkpoint.ownership_epoch != epoch:
+            raise StaleKafkaCheckpointException()
+
+        KafkaCheckpointValidator.receipt(checkpoint, record)
+        return checkpoint
+
+    async def _find(
+        self, record: KafkaRecord, generation: int
+    ) -> tuple[KafkaCheckpoint, QuarantineEntry | None]:
         async with self._manager.transaction():
-            await self._quarantine.confirm_admission(
-                record, expected=expected, event=event
-            )
-            self._assignment.check(generation)
+            checkpoint = await self._checkpoint(record, generation)
+            return checkpoint, await self._quarantine.find(record)
 
     async def register(
         self,
@@ -151,6 +158,11 @@ class QuarantineIntake:
         self._assignment.check(generation)
 
         async with self._manager.transaction():
+            checkpoint = await self._checkpoint(record, generation)
+
+            if checkpoint.next_offset != record.offset:
+                raise StaleKafkaCheckpointException()
+
             entry = await self._quarantine.register(
                 record, error_code=code, barriers=(barrier,), retry_after=delay
             )

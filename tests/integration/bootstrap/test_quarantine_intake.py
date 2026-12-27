@@ -117,7 +117,7 @@ async def _retry_until_committed(
 @pytest.mark.parametrize("transport_generation", [".g4"])
 async def test_consumer_nacks_until_recovery_then_confirms_the_same_record(
     kafka: str,
-    incoming_group: str,
+    initialized_incoming_group: str,
     collector_record: KafkaRecord,
     quarantined_member: GuildMemberObservedIntegrationEvent,
     coverage_changed: CollectionCoverageChangedIntegrationEvent,
@@ -138,7 +138,9 @@ initial_delay_seconds = 1
     evidence = await queue_request.get(EvidenceInboxProcessor)
     reconciler = await queue_request.get(BarrierReconciler)
     partition = TopicPartition(collector_record.topic, collector_record.partition)
-    offsets = AIOKafkaConsumer(bootstrap_servers=kafka, group_id=incoming_group)
+    offsets = AIOKafkaConsumer(
+        bootstrap_servers=kafka, group_id=initialized_incoming_group
+    )
     repeated = asyncio.Event()
     nacks: list[int | None] = []
     nack = KafkaMessage.nack
@@ -179,7 +181,7 @@ initial_delay_seconds = 1
             await asyncio.wait_for(repeated.wait(), timeout=20)
             assert nacks[:2] == [0, 0]
             missing.assert_awaited_once()
-            assert await offsets.committed(partition) is None
+            assert await offsets.committed(partition) == 0
 
             async with session.begin():
                 waiting = await quarantine.find(collector_record)
@@ -283,7 +285,7 @@ initial_delay_seconds = 1
 )
 async def test_duplicate_recovers_after_a_consumer_restart(
     kafka: str,
-    incoming_group: str,
+    initialized_incoming_group: str,
     coverage_changed: CollectionCoverageChangedIntegrationEvent,
     quarantined_member: GuildMemberObservedIntegrationEvent,
     config_path: Path,
@@ -338,7 +340,7 @@ initial_delay_seconds = 1
         return await _covers_checkpoint(queue_request, event)
 
     async with AIOKafkaConsumer(
-        bootstrap_servers=kafka, group_id=incoming_group
+        bootstrap_servers=kafka, group_id=initialized_incoming_group
     ) as offsets:
         async with create_container(process="consumer") as first:
             routes = await first.get(KafkaRoutes)
@@ -475,14 +477,16 @@ initial_delay_seconds = 1
 @pytest.mark.parametrize("transport_generation", [".g5"])
 async def test_manual_record_keeps_its_offset_and_following_record_on_restart(
     kafka: str,
-    incoming_group: str,
+    initialized_incoming_group: str,
     collector_record: KafkaRecord,
     queue_request: AsyncContainer,
 ) -> None:
     session = await queue_request.get(WriteSession)
     quarantine = await queue_request.get(Quarantine)
     partition = TopicPartition(collector_record.topic, collector_record.partition)
-    offsets = AIOKafkaConsumer(bootstrap_servers=kafka, group_id=incoming_group)
+    offsets = AIOKafkaConsumer(
+        bootstrap_servers=kafka, group_id=initialized_incoming_group
+    )
     poison = replace(collector_record, payload=None)
     headers = KafkaRecordCodec().decode(collector_record).headers()
     producer = Producer({"bootstrap.servers": kafka})
@@ -511,7 +515,7 @@ async def test_manual_record_keeps_its_offset_and_following_record_on_restart(
             async with create_container(process="consumer") as first:
                 await start_consumer(first)
                 await asyncio.wait_for(nacked.wait(), timeout=20)
-                assert await offsets.committed(partition) is None
+                assert await offsets.committed(partition) == 0
 
             async with session.begin():
                 entry = await quarantine.find(poison)
@@ -529,7 +533,7 @@ async def test_manual_record_keeps_its_offset_and_following_record_on_restart(
 
                 decode.assert_not_awaited()
 
-        assert await offsets.committed(partition) is None
+        assert await offsets.committed(partition) == 0
 
     async with session.begin():
         assert await quarantine.find(poison) == entry

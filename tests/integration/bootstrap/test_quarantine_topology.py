@@ -26,7 +26,7 @@ from src.infra.db.session import WriteSession
 @pytest.mark.parametrize("transport_generation", [".g6"])
 async def test_consumer_rejects_changed_topic_id_before_the_first_registration(
     kafka: str,
-    incoming_group: str,
+    initialized_incoming_group: str,
     consumer_app: AsyncContainer,
     collector_record: KafkaRecord,
     queue_request: AsyncContainer,
@@ -47,7 +47,9 @@ async def test_consumer_rejects_changed_topic_id_before_the_first_registration(
         ),
     )
     partition = TopicPartition(topic, collector_record.partition)
-    offsets = AIOKafkaConsumer(bootstrap_servers=kafka, group_id=incoming_group)
+    offsets = AIOKafkaConsumer(
+        bootstrap_servers=kafka, group_id=initialized_incoming_group
+    )
     session = await queue_request.get(WriteSession)
     repeated = asyncio.Event()
     nacks: list[int | None] = []
@@ -87,7 +89,7 @@ async def test_consumer_rejects_changed_topic_id_before_the_first_registration(
             assert nacks[:2] == [0, 0]
             assert check.call_count >= 3
             decode.assert_awaited_once()
-            assert await offsets.committed(partition) is None
+            assert await offsets.committed(partition) == 0
 
     async with session.begin():
         assert await session.scalar(select(KafkaQuarantineModel.id)) is None

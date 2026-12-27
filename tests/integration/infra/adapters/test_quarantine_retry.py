@@ -10,6 +10,9 @@ from sqlalchemy import delete, func, select, text
 from src.infra.adapters.inbox_outbox.adapters.quarantine import (
     SQLAlchemyQuarantineAdapter,
 )
+from src.infra.adapters.inbox_outbox.exception.quarantine import (
+    QuarantinePendingException,
+)
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.inbox import Inbox
 from src.infra.adapters.inbox_outbox.ports.quarantine import (
@@ -46,6 +49,7 @@ async def _replay(app: AsyncContainer, entry: QuarantineEntry) -> None:
 @pytest.mark.parametrize("concurrent", [False, True])
 async def test_retry_and_kafka_redelivery_share_one_admission(
     consumer_app: AsyncContainer,
+    assigned_generation: int,
     queue_request: AsyncContainer,
     collector_record: KafkaRecord,
     quarantined_member: GuildMemberObservedIntegrationEvent,
@@ -67,17 +71,25 @@ async def test_retry_and_kafka_redelivery_share_one_admission(
         consumer = await request.get(CollectorConsumer)
         message = records.decode(collector_record)
 
+        async def redeliver() -> None:
+            try:
+                await consumer.consume(message, generation=assigned_generation)
+            except QuarantinePendingException:
+                return
+
         if concurrent:
             await asyncio.gather(
-                consumer.consume(message),
+                redeliver(),
                 _replay(consumer_app, entry),
                 _replay(consumer_app, entry),
             )
 
         else:
-            await consumer.consume(message)
+            with pytest.raises(QuarantinePendingException):
+                await consumer.consume(message, generation=assigned_generation)
             await _replay(consumer_app, entry)
-            await consumer.consume(message)
+
+        await consumer.consume(message, generation=assigned_generation)
 
     assert await reader.read_next(cursor=None) is None
 

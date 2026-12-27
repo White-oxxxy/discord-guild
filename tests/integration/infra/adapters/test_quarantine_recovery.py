@@ -16,6 +16,7 @@ from src.bootstrap.ioc.container import create_container
 from src.bootstrap.quarantine import run_quarantine
 from src.infra.adapters.inbox_outbox.exception.quarantine import (
     InvalidQuarantineTransitionException,
+    QuarantinePendingException,
 )
 from src.infra.adapters.inbox_outbox.ports.quarantine import (
     Quarantine,
@@ -38,6 +39,8 @@ from tests.factories.quarantine_record import register_due
 
 
 async def test_manual_resume_after_limit_can_race_with_kafka_redelivery(
+    consumer_app: AsyncContainer,
+    assigned_generation: int,
     queue_request: AsyncContainer,
     collector_record: KafkaRecord,
     config_path: Path,
@@ -84,12 +87,25 @@ async def test_manual_resume_after_limit_can_race_with_kafka_redelivery(
 
         records = await app.get(KafkaRecordCodec)
 
-        async with app() as other:
+        async with consumer_app() as other:
             consumer = await other.get(CollectorConsumer)
+
+            async def redeliver() -> None:
+                await consumer.consume(
+                    records.decode(collector_record), generation=assigned_generation
+                )
+
+            async def during_retry() -> None:
+                try:
+                    await redeliver()
+                except QuarantinePendingException:
+                    return
+
             await asyncio.gather(
-                consumer.consume(records.decode(collector_record)),
+                during_retry(),
                 processor.process(candidate.entry),
             )
+            await redeliver()
 
         assert await reader.read_next(cursor=None) is None
 

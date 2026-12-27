@@ -18,8 +18,8 @@ from src.bootstrap.ioc.container import create_container
 from src.bootstrap.transport import run_outbox
 from src.infra.adapters.inbox_outbox.adapters.inbox import SQLAlchemyInboxAdapter
 from src.infra.adapters.inbox_outbox.adapters.outbox import SQLAlchemyOutboxAdapter
-from src.infra.adapters.inbox_outbox.exception.inbox import (
-    InboxMessageConflictException,
+from src.infra.adapters.inbox_outbox.exception.quarantine import (
+    QuarantineAdmissionException,
 )
 from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription, MessageStatus
@@ -27,6 +27,7 @@ from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
 from src.infra.adapters.inbox_outbox.ports.quarantine import Quarantine
 from src.infra.adapters.inbox_outbox.processors.outbox import OutboxProcessor
 from src.infra.adapters.inbox_outbox.quarantine import BarrierScope, ProcessingBarrier
+from src.infra.adapters.message_broker.assignment import KafkaAssignment
 from src.infra.adapters.message_broker.consumer import CollectorConsumer
 from src.infra.adapters.message_broker.exception import (
     InvalidKafkaHeadersException,
@@ -66,7 +67,7 @@ from src.infra.db.models.outbox import OutboxMessageModel
 
 async def test_consumer_persists_before_ack(
     kafka: str,
-    incoming_group: str,
+    initialized_incoming_group: str,
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,
     monkeypatch: pytest.MonkeyPatch,
@@ -75,23 +76,27 @@ async def test_consumer_persists_before_ack(
     session = await queue_request.get(AsyncSession)
     first_attempt = asyncio.Event()
     release = asyncio.Event()
-    original_add = SQLAlchemyInboxAdapter.add
+    original_add = SQLAlchemyInboxAdapter.add_if_new
 
     async def fail_once(
         inbox: SQLAlchemyInboxAdapter,
         event: BaseIntegrationEvent,
         *,
         subscription: InboxSubscription,
-    ) -> None:
-        await original_add(inbox, event, subscription=subscription)
+    ) -> bool:
+        inserted = await original_add(inbox, event, subscription=subscription)
 
         if not first_attempt.is_set():
             first_attempt.set()
             await release.wait()
             raise RuntimeError("Simulated rollback before commit")
 
-    monkeypatch.setattr(SQLAlchemyInboxAdapter, "add", fail_once)
-    offsets = AIOKafkaConsumer(bootstrap_servers=kafka, group_id=incoming_group)
+        return inserted
+
+    monkeypatch.setattr(SQLAlchemyInboxAdapter, "add_if_new", fail_once)
+    offsets = AIOKafkaConsumer(
+        bootstrap_servers=kafka, group_id=initialized_incoming_group
+    )
 
     async with create_container(process="consumer") as app, offsets:
         registry = await app.get(AsyncSchemaRegistryClient)
@@ -118,7 +123,7 @@ async def test_consumer_persists_before_ack(
                 if delivery == 1:
                     try:
                         await first_attempt.wait()
-                        assert await offsets.committed(partition) in (None, start)
+                        assert await offsets.committed(partition) == start
                     finally:
                         release.set()
 
@@ -130,8 +135,12 @@ async def test_consumer_persists_before_ack(
         ]
         async with app() as request:
             handler = await request.get(CollectorConsumer)
+            generation = await (await app.get(KafkaAssignment)).admit(topic, 0)
+
             with pytest.raises(InvalidKafkaRecordException):
-                await handler.consume(Message(topic, 0, start, b"wrong", body, raw))
+                await handler.consume(
+                    Message(topic, 0, start, b"wrong", body, raw), generation=generation
+                )
 
             wrong_id = [
                 (name, str(uuid4()).encode() if name == "event_id" else value)
@@ -139,19 +148,22 @@ async def test_consumer_persists_before_ack(
             ]
             with pytest.raises(InvalidKafkaRecordException):
                 await handler.consume(
-                    Message(topic, 0, start, key.encode(), body, wrong_id)
+                    Message(topic, 0, start, key.encode(), body, wrong_id),
+                    generation=generation,
                 )
 
             conflicting = await codec.encode(topic, replace(event, user_id="99"))
-            with pytest.raises(InboxMessageConflictException):
+            with pytest.raises(QuarantineAdmissionException):
                 await handler.consume(
-                    Message(topic, 0, start, key.encode(), conflicting, raw)
+                    Message(topic, 0, start, key.encode(), conflicting, raw),
+                    generation=generation,
                 )
 
             unknown = body[:1] + (2**31 - 1).to_bytes(4, "big") + body[5:]
             with pytest.raises(SchemaNotFoundException):
                 await handler.consume(
-                    Message(topic, 0, start, key.encode(), unknown, raw)
+                    Message(topic, 0, start, key.encode(), unknown, raw),
+                    generation=generation,
                 )
 
         async with session.begin():

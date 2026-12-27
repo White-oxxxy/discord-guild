@@ -14,8 +14,13 @@ from discord_python_common.kafka import topic_id_from_bits
 from dishka import AsyncContainer
 from faststream.confluent import KafkaBroker, Topic
 
+from src.application.ports.transactional_manager import TransactionalManager
 from src.bootstrap.checkpoints import initialize
 from src.bootstrap.ioc.container import create_container
+from src.infra.adapters.inbox_outbox.convertors.checkpoint import (
+    KafkaCheckpointConvertor,
+)
+from src.infra.adapters.inbox_outbox.ports.checkpoint import KafkaCheckpointStore
 from src.infra.adapters.inbox_outbox.quarantine import KafkaRecord
 from src.infra.adapters.message_broker.assignment import KafkaAssignment
 from src.infra.adapters.message_broker.factory import KafkaBrokerFactory
@@ -212,9 +217,24 @@ async def assigned_generation(
     client.cluster_id.return_value = collector_record.cluster_id
     partition = TopicPartition(collector_record.topic, collector_record.partition)
 
-    assignment.assign(client, [partition])
+    assignment.hold(client, [partition])
 
-    return await assignment.admit(partition.topic, partition.partition)
+    generation = await assignment.admit(partition.topic, partition.partition)
+    source = KafkaCheckpointConvertor.to_partition(collector_record)
+
+    async with consumer_app() as request:
+        store = await request.get(KafkaCheckpointStore)
+        manager = await request.get(TransactionalManager)
+
+        async with manager.transaction():
+            initial = await store.initialize(source)
+            owner = await store.acquire(initial)
+
+    assignment.activate(
+        generation, {(partition.topic, partition.partition): owner.ownership_epoch}
+    )
+
+    return generation
 
 
 @pytest.fixture
