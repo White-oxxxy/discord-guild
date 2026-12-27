@@ -21,6 +21,11 @@ from adaptix.load_error import (
 )
 from adaptix.struct_trail import get_trail
 
+from src.infra.adapters.archive.config_validator import (
+    ArchiveConfigValidator,
+    InventoryConfigValidator,
+)
+from src.infra.adapters.archive.settings import ArchiveSettings, InventorySettings
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.inbox_outbox.config.validator import InboxConfigValidator
 from src.infra.adapters.log.config import LoggingConfig
@@ -35,6 +40,8 @@ from src.infra.adapters.message_broker.settings import (
 )
 from src.infra.adapters.metrics.config_validator import MetricsConfigValidator
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
+from src.infra.adapters.s3.config_validator import S3ConfigValidator
+from src.infra.adapters.s3.settings import S3Settings
 from src.infra.adapters.taskiq.config_validator import (
     SchedulerConfigValidator,
     SignalSenderConfigValidator,
@@ -81,6 +88,15 @@ def _section[T](
 
 _retort = Retort(
     recipe=[
+        *_section(ArchiveSettings, ArchiveConfigValidator.validate),
+        *_section(InventorySettings, InventoryConfigValidator.validate),
+        *_section(
+            S3Settings,
+            S3ConfigValidator.validate,
+            access_key_id="AWS_ACCESS_KEY_ID",
+            secret_access_key="AWS_SECRET_ACCESS_KEY",
+            session_token="AWS_SESSION_TOKEN",
+        ),
         *_section(
             KafkaSettings,
             KafkaConfigValidator.validate,

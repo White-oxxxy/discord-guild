@@ -1,6 +1,7 @@
 from dishka import Provider, Scope, provide
 
 from src.bootstrap.config import Config
+from src.infra.adapters.archive.settings import ArchiveSettings, InventorySettings
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.message_broker.settings import (
@@ -8,6 +9,7 @@ from src.infra.adapters.message_broker.settings import (
     SchemaRegistrySettings,
 )
 from src.infra.adapters.metrics.settings import ExporterSettings, MetricsSettings
+from src.infra.adapters.s3.settings import S3Settings
 from src.infra.adapters.taskiq.settings import (
     SchedulerSettings,
     SignalSenderSettings,
@@ -31,6 +33,27 @@ class ConfigProvider(Provider):
     @provide(scope=Scope.APP)
     def logging(self, config: Config) -> LoggingConfig:
         return config.logging
+
+    @provide(scope=Scope.APP)
+    def s3(self, config: Config) -> S3Settings:
+        if config.s3 is None:
+            raise ConfigError("Missing configuration section s3")
+
+        return config.s3
+
+    @provide(scope=Scope.APP)
+    def archive(self, config: Config) -> ArchiveSettings:
+        if config.archive is None:
+            raise ConfigError("Missing configuration section archive")
+
+        return config.archive
+
+    @provide(scope=Scope.APP)
+    def inventory(self, config: Config) -> InventorySettings:
+        if config.inventory is None:
+            raise ConfigError("Missing configuration section inventory")
+
+        return config.inventory
 
     @provide(scope=Scope.APP)
     def cockroach(self, config: Config) -> CockroachSettings:

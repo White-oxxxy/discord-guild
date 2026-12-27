@@ -5,6 +5,7 @@ pytest_plugins = (
     "tests.fixtures.event_transport",
     "tests.fixtures.db",
     "tests.fixtures.changefeed",
+    "tests.fixtures.archive",
     "tests.fixtures.archive_history",
     "tests.fixtures.sql_cluster",
     "tests.fixtures.history",

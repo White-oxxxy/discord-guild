@@ -2,6 +2,34 @@
 level = "INFO"
 format = "json"
 
+[s3]
+bucket = "guild-inventory"
+endpoint_url = "http://s3:5000"
+region = "us-east-1"
+signature_version = "s3v4"
+connect_timeout_seconds = 3
+read_timeout_seconds = 15
+total_max_attempts = 3
+
+[archive]
+checkpoint_bucket = "guild-receipts"
+checkpoint_key = "latest.json"
+max_checkpoint_bytes = 65536
+max_file_bytes = 1073741824
+chunk_size = 65536
+timeout_seconds = 120
+
+[inventory]
+page_size = 64
+page_growth_factor = 8
+staging_retention_seconds = 86400
+block_size = 32
+max_page_bytes = 8388608
+max_receipt_bytes = 65536
+buffer_bytes = 65536
+max_file_bytes = 1073741824
+timeout_seconds = 300
+
 [cockroach]
 host = "cockroach"
 port = 26257

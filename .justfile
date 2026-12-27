@@ -44,6 +44,17 @@ current:
 metrics-exporter:
     uv run --locked python -m src.bootstrap.metrics_exporter
 
+archive-inspect:
+    uv run --locked python -m src.bootstrap.archive
+
+[positional-arguments]
+archive-build destination *args:
+    uv run --locked python -m src.bootstrap.archive build "$@"
+
+[positional-arguments]
+archive-cleanup directory *args:
+    uv run --locked python -m src.bootstrap.archive cleanup "$@"
+
 commands:
     uv run --locked python -m src.bootstrap.commands
 
