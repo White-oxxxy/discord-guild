@@ -22,6 +22,10 @@ on:
         type: string
         required: false
         default: ""
+      coverage:
+        description: Measure src coverage in the selected profile
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -53,6 +57,7 @@ jobs:
         timeout-minutes: 195
         env:
           TARGETS: ${{ inputs.targets }}
+          SELECTED_COVERAGE: ${{ inputs.coverage }}
           REPORT: ${{ runner.temp }}/guild-tests
         run: bash scripts/test-ci.sh
 

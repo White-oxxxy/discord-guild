@@ -32,6 +32,10 @@ case "$PROFILE" in
         fi
 
         test_command=(uv run --locked pytest)
+
+        if [[ "${SELECTED_COVERAGE:-false}" == true ]]; then
+            test_command+=(--cov=src)
+        fi
         ;;
     unit|contract)
         test_command=(just "$PROFILE")
@@ -96,7 +100,7 @@ export GUILD_LOAD_TESTS=0
 export PYTHONUNBUFFERED=1
 export PYTEST_ADDOPTS="--junitxml=$REPORT/junit.xml --tb=short --durations=10 --ignore-glob=*_load.py"
 
-if [[ "$PROFILE" == test ]]; then
+if [[ "$PROFILE" == test || ( "$PROFILE" == selected && "${SELECTED_COVERAGE:-false}" == true ) ]]; then
     PYTEST_ADDOPTS+=" --cov-report=term --cov-report=xml:$REPORT/coverage.xml"
 fi
 
