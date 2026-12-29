@@ -22,6 +22,12 @@ from src.infra.db.settings import CockroachSettings
 from tests.database import mark_database
 from tests.ioc.database import engine_provider
 
+COCKROACH_SCOPE = (
+    "session"
+    if os.getenv("GUILD_LOAD_TESTS") == "1" or os.getenv("TEST_COCKROACH_URL")
+    else "module"
+)
+
 
 @pytest.fixture
 async def event_models(container: AsyncContainer) -> DomainEventModelMapper:
@@ -41,7 +47,7 @@ def cockroach_server(command: str) -> DockerContainer:
     )
 
 
-@pytest.fixture(scope="session")
+@pytest.fixture(scope=COCKROACH_SCOPE)
 def cockroach_url() -> Iterator[str]:
     if url := os.getenv("TEST_COCKROACH_URL"):
         if not url.startswith("cockroachdb+asyncpg://"):
@@ -93,7 +99,7 @@ async def _temporary_database(cockroach_url: str, name: str) -> AsyncIterator[No
         await admin.dispose()
 
 
-@pytest_asyncio.fixture(scope="session", loop_scope="session")
+@pytest_asyncio.fixture(scope=COCKROACH_SCOPE, loop_scope=COCKROACH_SCOPE)
 async def queue_database(cockroach_url: str) -> AsyncIterator[str]:
     name = f"test_queue_{uuid4().hex}"
 
