@@ -1,10 +1,9 @@
 import logging
 from collections.abc import (
-    AsyncIterator,
     Awaitable,
     Callable,
 )
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from math import ceil
 from time import monotonic
@@ -170,44 +169,26 @@ class InboxProcessor:
 
         return outcome
 
-    @asynccontextmanager
-    async def _transaction(
-        self, *, position: CandidatePosition | None = None, direct: bool = False
-    ) -> AsyncIterator[None]:
-        self._inbox.reset_selection()
+    def _transaction_failed(
+        self, error: BaseException, *, position: CandidatePosition | None = None
+    ) -> None:
+        failure = (
+            DatabaseFailureClassifier.classify(error)
+            if isinstance(error, Exception)
+            else None
+        )
 
-        try:
-            async with self._transactional_manager.transaction():
-                yield
-
-        except InboxClaimTimeoutException:
-            if position is None or self._inbox.has_selection:
-                raise
-
-            self.selector.finish(position, processed=False)
-
-            if self.selector.metrics is not None:
-                self.selector.metrics.claim_timeouts.inc()
-
-        except BaseException as error:
-            failure = (
-                DatabaseFailureClassifier.classify(error)
-                if isinstance(error, Exception)
-                else None
-            )
-            selector = self.selector
-
-            if failure == DatabaseFailure.QUERY_TIMEOUT or (
-                failure == DatabaseFailure.UNKNOWN and self._inbox.has_selection
-            ):
-                if position is not None:
-                    selector.finish(position, processed=False)
-                elif direct:
-                    selector.blocked = self._inbox.first_candidate
+        if failure == DatabaseFailure.QUERY_TIMEOUT or (
+            failure == DatabaseFailure.UNKNOWN and self._inbox.has_selection
+        ):
+            if position is None:
+                self.selector.blocked = self._inbox.first_candidate
             else:
-                self._reset_after_failure(failure)
+                self.selector.finish(position, processed=False)
 
-            raise
+            return
+
+        self._reset_after_failure(failure)
 
     def _reset_after_failure(self, failure: DatabaseFailure | None) -> None:
         self.selector.reset()
@@ -277,19 +258,54 @@ class InboxProcessor:
     async def _claim(
         self, position: CandidatePosition, key: InboxCandidate, timeout_ms: int
     ) -> InboxPollResult:
-        async with self._transaction(position=position):
-            try:
-                event = await self._inbox.claim(key, timeout_ms=timeout_ms)
-            except BaseException:
-                self._inbox.reset_selection()
+        self._inbox.reset_selection()
+
+        try:
+            async with self._transactional_manager.transaction():
+                try:
+                    event = await self._inbox.claim(key, timeout_ms=timeout_ms)
+                except BaseException:
+                    self._inbox.reset_selection()
+                    raise
+
+                if event is None:
+                    return None
+
+                return await self._process_event(event)
+
+        except InboxClaimTimeoutException:
+            if self._inbox.has_selection:
                 raise
 
-            if event is None:
-                return None
+            self.selector.finish(position, processed=False)
 
-            return await self._process_event(event)
+            if self.selector.metrics is not None:
+                self.selector.metrics.claim_timeouts.inc()
 
-        return InboxScanOutcome.CLAIM_TIMEOUT
+            return InboxScanOutcome.CLAIM_TIMEOUT
+
+        except BaseException as error:
+            self._transaction_failed(error, position=position)
+            raise
+
+    async def _try_first(self) -> InboxCandidate | MessageStatus | None:
+        self._inbox.reset_selection()
+
+        try:
+            async with self._transactional_manager.transaction():
+                first = await self._inbox.try_first(subscription=self.subscription)
+
+                if first is None or isinstance(first, InboxCandidate):
+                    return first
+
+                return await self._process_event(first)
+
+        except InboxClaimTimeoutException:
+            raise
+
+        except BaseException as error:
+            self._transaction_failed(error)
+            raise
 
     async def _search(self) -> InboxCandidatePage | MessageStatus | None:
         selector = self.selector
@@ -301,16 +317,12 @@ class InboxProcessor:
         blocked = selector.blocked
 
         if direct:
-            async with self._transaction(direct=True):
-                first = await self._inbox.try_first(subscription=self.subscription)
+            first = await self._try_first()
 
-                if first is None:
-                    return None
+            if not isinstance(first, InboxCandidate):
+                return first
 
-                if not isinstance(first, InboxCandidate):
-                    return await self._process_event(first)
-
-                blocked = first
+            blocked = first
 
         self._inbox.reset_selection()
 

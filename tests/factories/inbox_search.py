@@ -6,6 +6,7 @@ from src.infra.adapters.inbox_outbox.candidates.models import (
     InboxCandidate,
     InboxCandidatePage,
 )
+from src.infra.adapters.inbox_outbox.exception.inbox import InboxClaimTimeoutException
 from src.infra.adapters.inbox_outbox.message import MessageStatus
 from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 
@@ -24,22 +25,38 @@ class SplitSearchProcessor(InboxProcessor):
         blocked = selector.blocked
         direct = blocked is None and selector.cursor is None and selector.can_try_first
 
-        async with self._transaction(direct=direct):
-            if direct:
-                first = await self._inbox.try_first(subscription=self.subscription)
+        if direct and self.split:
+            first = await self._try_first()
 
-                if first is None:
-                    return None
+            if not isinstance(first, InboxCandidate):
+                return first
 
-                if not isinstance(first, InboxCandidate):
-                    return await self._process_event(first)
+            blocked = first
 
-                blocked = first
+        self._inbox.reset_selection()
 
-            if not (direct and self.split):
+        try:
+            async with self._transactional_manager.transaction():
+                if direct and not self.split:
+                    first = await self._inbox.try_first(subscription=self.subscription)
+
+                    if first is None:
+                        return None
+
+                    if not isinstance(first, InboxCandidate):
+                        return await self._process_event(first)
+
+                    blocked = first
+
                 page = await selector.read(reader, blocked)
-                selector.blocked = None
-                return page
 
-        async with self._transaction():
-            return await selector.read(reader, blocked)
+        except InboxClaimTimeoutException:
+            raise
+
+        except BaseException as error:
+            self._transaction_failed(error)
+            raise
+
+        selector.blocked = None
+
+        return page

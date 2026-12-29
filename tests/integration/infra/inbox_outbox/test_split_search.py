@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import pytest
 from dishka import AsyncContainer
-from sqlalchemy import func, update
+from sqlalchemy import event, func, update
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from src.bootstrap.ioc.container import create_container
@@ -24,10 +24,58 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
     GuildMemberObservedIntegrationEvent,
 )
 from src.infra.db.models.inbox import InboxDeliveryModel
+from tests.factories.inbox_search import SplitSearchProcessor
 from tests.factories.observations import member_update
 from tests.ioc.database import engine_provider
 
 COMMAND = InboxSubscription.COMMAND
+
+
+@pytest.mark.parametrize(("split", "expected"), [(False, 1), (True, 2)])
+async def test_experimental_search_preserves_transaction_boundaries(
+    queue_request: AsyncContainer,
+    member_observed: GuildMemberObservedIntegrationEvent,
+    split: bool,
+    expected: int,
+) -> None:
+    session = await queue_request.get(AsyncSession)
+    base = await queue_request.get(InboxProcessor)
+    other = replace(member_update(member_observed), guild_id="99")
+
+    async with session.begin():
+        await base._inbox.add(member_observed, subscription=COMMAND)
+        await base._inbox.add(other, subscription=COMMAND)
+        await session.execute(
+            update(InboxDeliveryModel)
+            .where(InboxDeliveryModel.event_id == member_observed.event_id)
+            .values(next_attempt_at=func.now() + timedelta(hours=1))
+        )
+
+    processor = SplitSearchProcessor(
+        base._inbox,
+        base._transactional_manager,
+        base._handle,
+        base._reader,
+        selector=base.selector,
+        subscription=COMMAND,
+        split=split,
+    )
+    transactions = 0
+
+    def began(*_args: object) -> None:
+        nonlocal transactions
+        transactions += 1
+
+    event.listen(session.sync_session, "after_begin", began)
+    try:
+        page = await processor._search()
+    finally:
+        event.remove(session.sync_session, "after_begin", began)
+
+    assert isinstance(page, InboxCandidatePage)
+    assert [key.queue_key for _, key in page.heads] == [other.guild_id]
+    assert transactions == expected
+    assert not session.in_transaction()
 
 
 @pytest.mark.parametrize("after_page", [False, True])
