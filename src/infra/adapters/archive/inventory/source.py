@@ -2,6 +2,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
+from hashlib import sha256
 
 from asyncpg import InterfaceError, PostgresError
 from sqlalchemy import (
@@ -46,11 +47,39 @@ from src.infra.db.session import ReadSession
 _SET_CUT = text("SET TRANSACTION AS OF SYSTEM TIME :cut").bindparams(
     bindparam("cut", type_=Numeric(30, 10))
 )
+_SCHEMA = text("""
+    SELECT n.nspname, c.relname, c.oid::INT8, a.attnum, a.attname,
+           a.atttypid::INT8, a.atttypmod, a.attnotnull, i.indkey::STRING
+    FROM pg_catalog.pg_class AS c
+    JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+    JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+    JOIN pg_catalog.pg_index AS i ON i.indrelid = c.oid AND i.indisprimary
+    WHERE n.nspname = 'public' AND c.relkind = 'r'
+      AND c.relname IN ('aggregate_streams', 'domain_events',
+                        'event_sequences', 'event_sequence_entries')
+      AND a.attnum > 0 AND NOT a.attisdropped
+    ORDER BY c.relname, a.attnum
+""")
 _DATABASES = table("pg_database", column("datname"), column("oid"), schema="pg_catalog")
 _CLUSTER_ID = func.crdb_internal.cluster_id()
 _ORIGIN = select(_CLUSTER_ID, _DATABASES.c.oid).where(
     _DATABASES.c.datname == func.current_database()
 )
+
+
+def _read_error(
+    error: DBAPIError | PostgresError, cut: Decimal | None
+) -> InventoryCutExpiredException | InventorySourceException:
+    cause = error.orig if isinstance(error, DBAPIError) else error
+
+    if (
+        cut is not None
+        and getattr(cause, "sqlstate", None) == "XXUUU"
+        and "must be after replica GC threshold" in str(cause)
+    ):
+        return InventoryCutExpiredException(cut=cut)
+
+    return InventorySourceException()
 
 
 @dataclass(
@@ -159,6 +188,38 @@ class InventorySourceReader:
 
         return InventorySnapshot(origin=origin, cut=cut)
 
+    async def schema_digest(
+        self, origin: InventoryOrigin, cut: Decimal | None = None
+    ) -> str:
+        try:
+            async with self._sessions.begin() as session:
+                if cut is not None:
+                    if not valid_cut(cut):
+                        raise InvalidInventoryCutException()
+
+                    await session.execute(_SET_CUT, {"cut": cut})
+
+                if await self._origin(session) != origin:
+                    raise InventoryOriginMismatchException()
+
+                rows = (await session.execute(_SCHEMA)).all()
+
+        except (DBAPIError, PostgresError) as error:
+            raise _read_error(error, cut) from error
+
+        except (SQLAlchemyError, InterfaceError, OSError) as error:
+            raise InventorySourceException() from error
+
+        if len({row[1] for row in rows}) != 4:
+            raise InventorySourceException()
+
+        digest = sha256()
+
+        for row in rows:
+            digest.update(encode_record(tuple(row)))
+
+        return digest.hexdigest()
+
     async def confirm(self, snapshot: InventorySnapshot) -> None:
         current = await self.snapshot(snapshot.cut)
 
@@ -236,13 +297,7 @@ class InventorySourceReader:
                 return page
 
         except (DBAPIError, PostgresError) as error:
-            cause = error.orig if isinstance(error, DBAPIError) else error
-            state = getattr(cause, "sqlstate", None)
-
-            if state == "XXUUU" and "must be after replica GC threshold" in str(cause):
-                raise InventoryCutExpiredException(cut=snapshot.cut) from error
-
-            raise InventorySourceException() from error
+            raise _read_error(error, snapshot.cut) from error
 
         except (SQLAlchemyError, InterfaceError, OSError, ValueError) as error:
             raise InventorySourceException() from error
