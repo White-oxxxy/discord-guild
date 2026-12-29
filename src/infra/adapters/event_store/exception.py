@@ -52,3 +52,18 @@ class InvalidSequencePageLimitException(EventStoreImplException):
     @property
     def message(self) -> str:
         return "Sequence page limit must be a positive integer"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class SequenceGapException(EventStoreImplException):
+    sequence_name: str
+    sequence_key: str
+    position: int
+
+    @property
+    def message(self) -> str:
+        return f"Missing entry in {self.sequence_name} at position {self.position}"

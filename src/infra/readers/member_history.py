@@ -11,7 +11,10 @@ from src.application.dto.history import MemberHistoryRevision
 from src.application.ports.readers.member_history.reader import MemberHistoryReader
 from src.domain.event.member import MemberFactRevisionDomainEvent
 from src.domain.event_store.base import MEMBER_HISTORY, EventStore, SequenceEntry
-from src.infra.adapters.event_store.exception import InvalidSequencePageLimitException
+from src.infra.adapters.event_store.exception import (
+    InvalidSequencePageLimitException,
+    SequenceGapException,
+)
 from src.infra.adapters.event_store.mapper import DomainEventModelMapper
 from src.infra.db.models.event_store import (
     DomainEventModel,
@@ -63,7 +66,22 @@ class SQLAlchemyMemberHistoryReader(MemberHistoryReader):
             .order_by(EventSequenceEntryModel.position)
             .limit(limit)
         )
-        rows = await self._session.execute(statement)
+        rows = (await self._session.execute(statement)).all()
+        expected = after + 1
+
+        for entry, _ in rows:
+            if entry.position != expected:
+                raise SequenceGapException(MEMBER_HISTORY, guild_id, expected)
+
+            expected += 1
+
+        if (
+            len(rows) < limit
+            and expected <= through
+            and expected <= await self.latest_position(guild_id)
+        ):
+            raise SequenceGapException(MEMBER_HISTORY, guild_id, expected)
+
         entries = [
             SequenceEntry(
                 id=entry.id,
