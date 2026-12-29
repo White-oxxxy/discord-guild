@@ -8,6 +8,7 @@ from src.infra.db.models import (
     member_reconciliation,
     member_role,
     outbox,
+    projection,
     quarantine,
 )
 
@@ -21,5 +22,6 @@ __all__ = [
     "member_reconciliation",
     "member_role",
     "outbox",
+    "projection",
     "quarantine",
 ]
