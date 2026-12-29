@@ -101,6 +101,15 @@ contract:
 integration:
     uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 
+projection-signals:
+    env -u TEST_COCKROACH_URL GUILD_PROJECTION_SIGNALS=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/adapters/test_projection_signals.py tests/integration/infra/adapters/test_projection_signal_cost.py
+
+projection-contention:
+    env -u TEST_COCKROACH_URL GUILD_PROJECTION_COST=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/db/test_projection_contention.py
+
+projection-cost:
+    env -u TEST_COCKROACH_URL GUILD_PROJECTION_COST=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/db/test_projection_cost.py
+
 role-cost:
     env -u TEST_COCKROACH_URL GUILD_ROLE_COST=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_role_cost.py
 
