@@ -63,6 +63,10 @@ from src.infra.adapters.taskiq.settings import (
 from src.infra.db.config_validator import CockroachConfigValidator
 from src.infra.db.settings import CockroachSettings
 from src.infra.exception import ConfigError
+from src.infra.projections.control.config_validator import (
+    ProjectionSignalConfigValidator,
+)
+from src.infra.projections.control.settings import ProjectionSignalSettings
 
 DEFAULT_CONFIG_PATH = "./config/config.toml"
 
@@ -118,6 +122,7 @@ _retort = Retort(
         *_section(OutboxWriteSettings, OutboxWriteConfigValidator.validate),
         *_section(SchedulerSettings, SchedulerConfigValidator.validate),
         *_section(SignalSenderSettings, SignalSenderConfigValidator.validate),
+        *_section(ProjectionSignalSettings, ProjectionSignalConfigValidator.validate),
         *_section(WorkerSettings, WorkerConfigValidator.validate),
         *_section(LoggingConfig, LoggingConfigValidator.validate),
         *_section(ExporterSettings, MetricsConfigValidator.validate_exporter),

@@ -1,0 +1,11 @@
+from dataclasses import dataclass
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class ProjectionSignalSettings:
+    interval_ms: int
+    max_signals: int
