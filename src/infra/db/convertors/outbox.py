@@ -17,6 +17,8 @@ class OutboxMessageModelConvertor:
             link(P.created_at, P.event_created_at),
             link_constant(P.created_at, value=None),
             allow_unlinked_optional(P.updated_at),
+            allow_unlinked_optional(P.ordering_key),
+            allow_unlinked_optional(P.ordering_position),
         ]
     )
     def to_orm(message: OutboxMessage) -> OutboxMessageModel: ...

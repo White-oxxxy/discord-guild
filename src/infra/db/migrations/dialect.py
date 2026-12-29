@@ -51,11 +51,40 @@ class MigrationDialect(CockroachDBDialect_asyncpg):
             )
         ).items()
 
-    def get_multi_indexes(self, *args, **kwargs):
-        indexes = dict(super().get_multi_indexes(*args, **kwargs))
+    def get_multi_indexes(self, connection, schema, filter_names, scope, kind, **kw):
+        indexes = dict(
+            super().get_multi_indexes(
+                connection, schema, filter_names, scope, kind, **kw
+            )
+        )
 
-        for table_indexes in indexes.values():
+        stored = connection.execute(
+            sa.text(
+                "SELECT table_name, index_name, column_name "
+                "FROM information_schema.statistics "
+                "WHERE table_schema = :schema AND storing::bool "
+                "ORDER BY seq_in_index"
+            ),
+            {"schema": schema or self.default_schema_name},
+        )
+        included: dict[tuple[str, str], list[str]] = {}
+
+        for table, name, column in stored:
+            included.setdefault((table, name), []).append(column)
+
+        for (_, table), table_indexes in indexes.items():
             for index in table_indexes:
+                columns = included.get((table, index["name"]))
+
+                if columns:
+                    index["column_names"] = [
+                        name for name in index["column_names"] if name not in columns
+                    ]
+                    index["include_columns"] = columns
+                    index.setdefault("dialect_options", {})["postgresql_include"] = (
+                        columns
+                    )
+
                 sorting = index.get("column_sorting", {})
 
                 for name, order in list(sorting.items()):

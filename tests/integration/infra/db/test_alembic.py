@@ -72,7 +72,7 @@ async def test_migrate_empty_database(migration_engine: AsyncEngine) -> None:
         tables = await connection.exec_driver_sql(
             "SELECT table_name FROM information_schema.tables "
             "WHERE table_schema = 'public' "
-            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'inbox_messages', 'inbox_deliveries', 'outbox', 'active_member_roles', 'member_reassessment_jobs', 'member_open_reconciliations', 'member_reevaluation_jobs', 'member_reconciliation_dependencies', 'member_audit_evidence', 'directory_progress', 'directory_observations', 'history_positions', 'member_history', 'event_sequences', 'event_sequence_entries')"
+            "AND table_name IN ('aggregate_streams', 'domain_events', 'inbox', 'inbox_messages', 'inbox_deliveries', 'outbox', 'outbox_counters', 'active_member_roles', 'member_reassessment_jobs', 'member_open_reconciliations', 'member_reevaluation_jobs', 'member_reconciliation_dependencies', 'member_audit_evidence', 'directory_progress', 'directory_observations', 'history_positions', 'member_history', 'event_sequences', 'event_sequence_entries')"
         )
 
         assert tables.all() == []
@@ -565,4 +565,112 @@ async def test_directory_command_migration_preserves_applied_positions(
         assert (
             await connection.scalar(text("SELECT count(*) FROM directory_observations"))
             == 1
+        )
+
+
+async def test_outbox_ordering_migration_preserves_legacy_messages(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0029")
+
+    statuses = ("PENDING", "FAILED", "PROCESSING", "PUBLISHED")
+    rows = [{"id": uuid4(), "status": status} for status in statuses]
+    legacy = text(
+        "SELECT id, event_id, payload, status, event_created_at, published_at "
+        "FROM outbox ORDER BY id"
+    )
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(
+            text("""
+                INSERT INTO outbox (
+                    id, event_id, event_type, aggregate_id, aggregate_type, payload,
+                    source_context, status, event_created_at, published_at
+                ) VALUES (
+                    :id, gen_random_uuid(), 'event', '1', 'member', '{}',
+                    'guild', :status, now(),
+                    CASE WHEN :status = 'PUBLISHED' THEN now() END
+                )
+            """),
+            rows,
+        )
+        before = (await connection.execute(legacy)).all()
+
+    await asyncio.to_thread(command.upgrade, config, "0030")
+
+    async with migration_engine.connect() as connection:
+        assert (await connection.execute(legacy)).all() == before
+        assert (
+            await connection.scalar(text("SELECT count(*) FROM outbox_counters")) == 0
+        )
+        assert await connection.scalar(
+            text(
+                "SELECT count(*) FROM outbox WHERE ordering_key IS NULL AND ordering_position IS NULL"
+            )
+        ) == len(statuses)
+
+        stored = await connection.exec_driver_sql(
+            "SELECT column_name FROM [SHOW INDEXES FROM outbox] "
+            "WHERE index_name = 'ix_outbox_active_positions' AND storing"
+        )
+        assert stored.scalars().all() == ["event_created_at"]
+
+    await asyncio.to_thread(command.downgrade, config, "0029")
+
+    async with migration_engine.connect() as connection:
+        assert (await connection.execute(legacy)).all() == before
+
+
+async def test_outbox_ordering_constraints_and_downgrade(
+    migration_engine: AsyncEngine,
+) -> None:
+    config = Config("alembic.ini")
+    await asyncio.to_thread(command.upgrade, config, "0030")
+
+    message = text("""
+        INSERT INTO outbox (
+            id, event_id, event_type, aggregate_id, aggregate_type, payload,
+            source_context, status, event_created_at, ordering_key, ordering_position
+        ) VALUES (
+            gen_random_uuid(), gen_random_uuid(), 'event', '1', 'member', '{}',
+            'guild', 'PENDING', now(), :key, :position
+        )
+    """)
+    counter = text(
+        "INSERT INTO outbox_counters (ordering_key, last_position) VALUES (:key, :position)"
+    )
+
+    for key, position in [(None, 1), ("members:1", None), (" ", 1), ("members:1", 0)]:
+        for statement in (message, counter):
+            with pytest.raises(IntegrityError):
+                async with migration_engine.begin() as connection:
+                    await connection.execute(
+                        statement, {"key": key, "position": position}
+                    )
+
+    first = {"key": "members:1", "position": 2**32}
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(message, first)
+        await connection.execute(message, {**first, "key": "members:2"})
+
+    with pytest.raises(IntegrityError):
+        async with migration_engine.begin() as connection:
+            await connection.execute(message, first)
+
+    with pytest.raises(CommandError, match="Outbox positions"):
+        await asyncio.to_thread(command.downgrade, config, "0029")
+
+    async with migration_engine.begin() as connection:
+        await connection.execute(counter, first)
+        await connection.exec_driver_sql("DELETE FROM outbox")
+
+    with pytest.raises(CommandError, match="Outbox positions"):
+        await asyncio.to_thread(command.downgrade, config, "0029")
+
+    async with migration_engine.connect() as connection:
+        assert (
+            await connection.scalar(text("SELECT last_position FROM outbox_counters"))
+            == 2**32
         )
