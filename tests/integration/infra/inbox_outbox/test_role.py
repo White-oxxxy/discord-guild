@@ -1,5 +1,6 @@
 import asyncio
 from dataclasses import replace
+from pathlib import Path
 from uuid import uuid4
 
 import pytest
@@ -55,7 +56,7 @@ from src.infra.adapters.message_broker.integration_events.guild_role import (
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from src.infra.db.convertors.outbox import OutboxMessageModelConvertor
 from src.infra.db.models.inbox import InboxDeliveryModel
-from src.infra.db.models.outbox import OutboxMessageModel
+from src.infra.db.models.outbox import OutboxCounterModel, OutboxMessageModel
 from src.infra.db.session import WriteSession
 from tests.factories.history import roles
 from tests.factories.observations import member_update, role_update
@@ -456,12 +457,24 @@ async def test_removed_assignment_and_stale_reassignment(
         assert not await store.has_observation(stream_id, stale.observation_id)
 
 
+@pytest.mark.parametrize("ordered", [False, True])
 async def test_deletion_rollback_restores_assignments_and_snapshots(
     queue_request: AsyncContainer,
+    config_path: Path,
+    ordered: bool,
     member_observed: GuildMemberObservedIntegrationEvent,
     role_observed: GuildRoleObservedIntegrationEvent,
     role_key: RoleKey,
 ) -> None:
+    if ordered:
+        with config_path.open("a") as config:
+            config.write("""
+[outbox.write]
+enabled = true
+max_rows = 1
+max_payload_bytes = 1048576
+""")
+
     manager = await queue_request.get(TransactionalManager)
     inbox = await queue_request.get(Inbox)
     store = await queue_request.get(EventStore)
@@ -477,6 +490,11 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
     async with manager.transaction():
         (stream_id,) = await reader.active_members(role_key)
         initial = set(await session.scalars(select(OutboxMessageModel.event_id)))
+
+        counters = select(
+            OutboxCounterModel.ordering_key, OutboxCounterModel.last_position
+        )
+        before = dict((await session.execute(counters)).all())
 
         await inbox.add(deleted, subscription=InboxSubscription.COMMAND)
 
@@ -498,6 +516,7 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         await processor.process_next()
 
     async with manager.transaction():
+        assert dict((await session.execute(counters)).all()) == before
         assert await store.find_stream(ROLE) is None
         assert await reader.active_members(role_key) == [stream_id]
         assert not await store.has_observation(stream_id, deleted.observation_id)
@@ -524,6 +543,31 @@ async def test_deletion_rollback_restores_assignments_and_snapshots(
         (closed,) = await _role_publications(queue_request)
         assert isinstance(closed, GuildRoleDeletedIntegrationEvent)
         assert closed.event_id in current - initial
+
+        if ordered:
+            rows = await session.execute(
+                select(
+                    OutboxMessageModel.event_type,
+                    OutboxMessageModel.ordering_key,
+                    OutboxMessageModel.ordering_position,
+                ).where(OutboxMessageModel.event_id.not_in(initial))
+            )
+            positions = {kind: (key, position) for kind, key, position in rows}
+            member_key, snapshot = positions["guild.member.snapshot"]
+            role_key_name, deletion = positions["guild.role.deleted"]
+
+            assert member_key is not None
+            assert snapshot is not None
+            assert role_key_name is not None
+            assert member_key != role_key_name
+            assert snapshot == before[member_key] + 1
+            assert positions["guild.member_role.recorded"] == (member_key, snapshot + 1)
+            assert deletion == 1
+            assert dict((await session.execute(counters)).all()) == {
+                **before,
+                member_key: snapshot + 1,
+                role_key_name: deletion,
+            }
 
 
 async def test_concurrent_departure_and_role_deletion(

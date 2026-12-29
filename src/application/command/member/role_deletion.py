@@ -4,7 +4,7 @@ from itertools import batched
 from src.application.command.member.history.factory import MemberHistoryFactoryV1
 from src.application.command.member.observations import MemberObservationFactory
 from src.application.command.member.snapshots import SnapshotFactory
-from src.application.ports.event_bus import EventBus, PublishedEvent
+from src.application.ports.event_bus import PublishedEvent
 from src.application.ports.readers.member_role.reader import MemberRoleReader
 from src.domain.aggregates.member.base import GuildMemberAggregate
 from src.domain.event.member import MemberRoleDeletedDomainEvent
@@ -20,10 +20,11 @@ from src.domain.event_store.exception import CorruptedStreamException
 class RoleAssignmentCloser:
     _member_roles: MemberRoleReader
     _event_store: EventStore
-    _event_bus: EventBus
     _observations: MemberObservationFactory
 
-    async def close(self, deletion: GuildRoleDeletedDomainEvent) -> None:
+    async def close(
+        self, deletion: GuildRoleDeletedDomainEvent
+    ) -> tuple[PublishedEvent, ...]:
         origin = deletion.observation
         key = origin.key
         members = await self._member_roles.active_members(key)
@@ -82,5 +83,4 @@ class RoleAssignmentCloser:
             if entry.sequence_name == MEMBER_HISTORY:
                 publications.append(MemberHistoryFactoryV1.from_entry(entry))
 
-        if publications:
-            await self._event_bus.publish(tuple(publications))
+        return tuple(publications)

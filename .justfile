@@ -101,6 +101,9 @@ contract:
 integration:
     uv run --locked pytest tests/integration --ignore-glob='*_load.py'
 
+role-cost:
+    env -u TEST_COCKROACH_URL GUILD_ROLE_COST=1 uv run --locked pytest -q -s --log-level=CRITICAL --tb=short tests/integration/infra/inbox_outbox/test_role_cost.py
+
 inventory-cost:
     GUILD_INVENTORY_COST=1 uv run --locked pytest -q -s --tb=short -W error::ResourceWarning -W error::pytest.PytestUnraisableExceptionWarning tests/integration/infra/db/test_inventory_cost.py
 

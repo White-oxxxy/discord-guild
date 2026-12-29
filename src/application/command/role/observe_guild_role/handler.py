@@ -130,12 +130,14 @@ class ObserveGuildRoleCommandHandler(ObservationHandler[ObserveGuildRoleCommand]
 
             if isinstance(event, GuildRoleDeletedDomainEvent):
                 try:
-                    await self._assignments.close(event)
+                    publications = await self._assignments.close(event)
 
                 except MemberObservationConflictException as err:
                     raise ObservationIdentityConflictException() from err
 
-                await self._event_bus.publish(event)
+                await self._event_bus.publish(
+                    (*publications, event) if publications else event
+                )
 
             else:
                 await self._event_bus.publish(RoleSnapshotFactory.from_role(role))
