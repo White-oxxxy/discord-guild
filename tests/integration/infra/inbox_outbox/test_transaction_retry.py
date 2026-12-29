@@ -22,6 +22,14 @@ from src.infra.db.models.inbox import InboxDeliveryModel
 from src.infra.db.models.outbox import OutboxMessageModel
 
 
+@pytest.fixture(autouse=True)
+def fixed_scan_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "src.infra.adapters.inbox_outbox.processors.inbox.monotonic",
+        lambda: 0.0,
+    )
+
+
 async def test_serialization_failure_replays_inbox_and_rolls_back_writes(
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,
