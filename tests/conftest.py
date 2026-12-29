@@ -1,4 +1,5 @@
 pytest_plugins = (
+    "tests.fixtures.claim_diagnostics",
     "tests.fixtures.member_reassessment",
     "tests.fixtures.config",
     "tests.fixtures.kafka",
