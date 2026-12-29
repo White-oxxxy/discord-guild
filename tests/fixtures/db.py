@@ -9,7 +9,7 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from dishka import AsyncContainer
-from sqlalchemy import make_url
+from sqlalchemy import URL, make_url
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 from testcontainers.core.container import DockerContainer
 from testcontainers.core.wait_strategies import ExecWaitStrategy
@@ -87,7 +87,7 @@ def database_schema() -> str:
 
 
 @asynccontextmanager
-async def _temporary_database(cockroach_url: str, name: str) -> AsyncIterator[None]:
+async def temporary_database(cockroach_url: str, name: str) -> AsyncIterator[None]:
     admin = create_async_engine(cockroach_url)
 
     try:
@@ -113,7 +113,7 @@ async def _temporary_database(cockroach_url: str, name: str) -> AsyncIterator[No
 async def queue_database(cockroach_url: str) -> AsyncIterator[str]:
     name = f"test_queue_{uuid4().hex}"
 
-    async with _temporary_database(cockroach_url, name):
+    async with temporary_database(cockroach_url, name):
         engine = create_async_engine(make_url(cockroach_url).set(database=name))
 
         try:
@@ -139,6 +139,22 @@ def shared_queue_database(request: pytest.FixtureRequest) -> str | None:
     return request.getfixturevalue("queue_database")
 
 
+def configure_database(
+    url: URL,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("CONFIG_PATH", str(config_path))
+    monkeypatch.setenv("COCKROACH_PASSWORD", url.password or "")
+    config_path.write_text(f"""
+[cockroach]
+host = {json.dumps(url.host)}
+port = {url.port or 26257}
+user = {json.dumps(url.username)}
+database = "{url.database}"
+""")
+
+
 @pytest.fixture
 async def migration_engine(
     cockroach_url: str,
@@ -149,20 +165,12 @@ async def migration_engine(
 ) -> AsyncIterator[AsyncEngine]:
     name = shared_queue_database or database_schema
     url = make_url(cockroach_url).set(database=name)
-    monkeypatch.setenv("CONFIG_PATH", str(config_path))
-    monkeypatch.setenv("COCKROACH_PASSWORD", url.password or "")
-    config_path.write_text(f"""
-[cockroach]
-host = {json.dumps(url.host)}
-port = {url.port or 26257}
-user = {json.dumps(url.username)}
-database = "{name}"
-""")
+    configure_database(url, config_path, monkeypatch)
 
     database = (
         nullcontext()
         if shared_queue_database
-        else _temporary_database(cockroach_url, name)
+        else temporary_database(cockroach_url, name)
     )
 
     async with database:

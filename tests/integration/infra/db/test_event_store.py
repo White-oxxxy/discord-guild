@@ -5,8 +5,6 @@ from datetime import timedelta
 from uuid import uuid4
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from dishka import AsyncContainer
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import DBAPIError, IntegrityError
@@ -75,10 +73,8 @@ PROFILE = StreamKey(aggregate_type=AggregateType.DISCORD_PROFILE, entity_id="22"
 
 
 @pytest.fixture
-async def session(migration_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
-    await asyncio.to_thread(command.upgrade, Config("alembic.ini"), "head")
-
-    async with AsyncSession(migration_engine, expire_on_commit=False) as session:
+async def session(migrated_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(migrated_engine, expire_on_commit=False) as session:
         yield session
 
 
@@ -662,11 +658,8 @@ async def test_duplicate_event_id_rolls_back_version(
     assert len(await store.load(stream_id)) == 1
 
 
-async def test_version_conflict_rolls_back_request(
-    migration_engine: AsyncEngine,
-) -> None:
-    await asyncio.to_thread(command.upgrade, Config("alembic.ini"), "head")
-
+@pytest.mark.usefixtures("migrated_engine")
+async def test_version_conflict_rolls_back_request() -> None:
     async with create_container() as app:
         async with app() as request:
             store = await request.get(EventStore)

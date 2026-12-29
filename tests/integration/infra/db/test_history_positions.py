@@ -2,8 +2,6 @@ import asyncio
 from collections.abc import AsyncIterator
 
 import pytest
-from alembic import command
-from alembic.config import Config
 from dishka import AsyncContainer
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
@@ -14,10 +12,8 @@ from src.infra.adapters.transactional_manager.retry import TransactionRetry
 
 
 @pytest.fixture
-async def session(migration_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
-    await asyncio.to_thread(command.upgrade, Config("alembic.ini"), "head")
-
-    async with AsyncSession(migration_engine) as session:
+async def session(migrated_engine: AsyncEngine) -> AsyncIterator[AsyncSession]:
+    async with AsyncSession(migrated_engine) as session:
         yield session
 
 

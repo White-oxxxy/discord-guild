@@ -5,7 +5,7 @@ import pytest
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from tests.database import mark_database, run
-from tests.fixtures.db import _temporary_database
+from tests.fixtures.db import temporary_database
 
 
 async def test_clean_only_confirmed_inactive_database(
@@ -19,7 +19,7 @@ async def test_clean_only_confirmed_inactive_database(
     admin = create_async_engine(cockroach_url)
 
     try:
-        async with _temporary_database(cockroach_url, active):
+        async with temporary_database(cockroach_url, active):
             async with admin.begin() as connection:
                 await connection.exec_driver_sql(f"CREATE DATABASE {abandoned}")
 
