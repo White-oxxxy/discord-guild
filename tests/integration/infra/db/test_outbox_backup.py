@@ -16,10 +16,14 @@ from src.application.command.directory_sync.check import (
     DirectorySyncProgress,
 )
 from src.application.command.member.snapshots import SnapshotFactory
+from src.application.command.role.snapshots import RoleSnapshotFactory
 from src.bootstrap.ioc.container import create_container
 from src.domain.aggregates.directory_sync.base import GuildDirectorySyncAggregate
 from src.domain.aggregates.member.base import GuildMemberAggregate
+from src.domain.aggregates.profile.base import DiscordProfileAggregate
+from src.domain.aggregates.role.base import GuildRoleAggregate
 from src.domain.event.member import GuildMemberLeftDomainEvent
+from src.domain.event.role import GuildRoleDeletedDomainEvent
 from src.domain.event_store.base import AggregateType, EventStore, StreamKey
 from src.domain.values.entity import EntityIdValue
 from src.infra.adapters.inbox_outbox.convertors.outbox.events import (
@@ -31,12 +35,19 @@ from src.infra.adapters.inbox_outbox.processors.inbox import InboxProcessor
 from src.infra.adapters.message_broker.integration_events.directory_observation import (
     DirectoryObservation,
     GuildMemberObservedIntegrationEvent,
+    GuildRoleObservedIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.discord_profile import (
+    DiscordProfileSnapshotIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.guild_history import (
     GuildHistoryIntegrationEvent,
 )
 from src.infra.adapters.message_broker.integration_events.guild_member import (
     GuildMemberSnapshotIntegrationEvent,
+)
+from src.infra.adapters.message_broker.integration_events.guild_role import (
+    GuildRoleSnapshotIntegrationEvent,
 )
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
 from tests.factories.history_archive import (
@@ -45,7 +56,7 @@ from tests.factories.history_archive import (
     revise,
     verify_history,
 )
-from tests.factories.observations import member_update, single_member_sync
+from tests.factories.observations import member_update, role_update, single_member_sync
 from tests.ioc.database import engine_provider
 
 
@@ -265,6 +276,65 @@ async def test_only_restorable_publications_are_eligible(
         await admin.close()
 
 
+async def verify_role_and_profile(
+    request: AsyncContainer, original: Publications
+) -> None:
+    session = await request.get(AsyncSession)
+    store = await request.get(EventStore)
+    convertor = await request.get(DirectoryEventConvertor)
+
+    async with session.begin():
+        role_id = await store.find_stream(
+            StreamKey(
+                aggregate_type=AggregateType.GUILD_ROLE, guild_id="55", entity_id="33"
+            )
+        )
+        profile_id = await store.find_stream(
+            StreamKey(aggregate_type=AggregateType.DISCORD_PROFILE, entity_id="22")
+        )
+        assert role_id is not None and profile_id is not None
+
+        roles = await store.load(role_id)
+        profiles = await store.load(profile_id)
+
+    deletion = roles[-1]
+    assert isinstance(deletion, GuildRoleDeletedDomainEvent)
+    assert convertor.from_role_deletion(deletion) == original[deletion.id]
+
+    snapshots = [
+        event
+        for event in original.values()
+        if isinstance(
+            event,
+            (GuildRoleSnapshotIntegrationEvent, DiscordProfileSnapshotIntegrationEvent),
+        )
+    ]
+    assert len(snapshots) == 3
+
+    for snapshot in snapshots:
+        version = snapshot.aggregate_version
+        assert version is not None
+
+        if isinstance(snapshot, GuildRoleSnapshotIntegrationEvent):
+            role = GuildRoleAggregate.rehydrate(roles[:version])
+            assert role.pull_events() == []
+            rebuilt = convertor.from_role(RoleSnapshotFactory.from_role(role))
+
+        else:
+            profile = DiscordProfileAggregate.rehydrate(profiles[:version])
+            assert profile.pull_events() == []
+            rebuilt = convertor.from_profile(SnapshotFactory.from_profile(profile))
+
+        assert rebuilt.event_id != snapshot.event_id
+        assert rebuilt.accurate_at != snapshot.accurate_at
+        assert (
+            replace(
+                rebuilt, event_id=snapshot.event_id, accurate_at=snapshot.accurate_at
+            )
+            == snapshot
+        )
+
+
 @pytest.mark.skipif(
     bool(os.getenv("TEST_COCKROACH_URL")), reason="Container-local backup only"
 )
@@ -273,17 +343,35 @@ async def test_event_store_only_preserves_history_and_departure_identity(
     queue_request: AsyncContainer,
     queue_database: str,
     member_observed: GuildMemberObservedIntegrationEvent,
+    role_observed: GuildRoleObservedIntegrationEvent,
 ) -> None:
     session = await queue_request.get(AsyncSession)
     directory = await queue_request.get(DirectoryObservationHandler)
     departure = replace(member_update(member_observed), action="remove")
 
+    role = replace(role_observed, guild_id="55")
+    changed = replace(role_update(role), name="Staff", position=3)
+    deleted = replace(role_update(changed), action="delete", name=None, position=None)
+
     async with session.begin():
+        await directory.handle(role)
+        await directory.handle(changed)
+        await directory.handle(deleted)
         await directory.handle(member_observed)
         await directory.handle(departure)
 
     await revise(queue_request, departure)
     original = await pending(queue_request)
+    assert {event.event_type for event in original.values()} == {
+        "guild.membership.recorded",
+        "guild.member_role.recorded",
+        "guild.membership.ended",
+        "guild.member.snapshot",
+        "guild.role.snapshot",
+        "guild.role.deleted",
+        "discord.profile.snapshot",
+    }
+
     snapshot = next(
         event
         for event in original.values()
@@ -318,6 +406,7 @@ async def test_event_store_only_preserves_history_and_departure_identity(
 
         async with create_container(engine_provider(engine)) as app, app() as request:
             await verify_history(request, original)
+            await verify_role_and_profile(request, original)
             copy = await request.get(AsyncSession)
             store = await request.get(EventStore)
             convertor = await request.get(DirectoryEventConvertor)
