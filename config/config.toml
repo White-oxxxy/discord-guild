@@ -78,6 +78,11 @@ auto_register = false
 [scheduler]
 interval_seconds = 10
 
+[outbox.write]
+enabled = false
+max_rows = 128
+max_payload_bytes = 1048576
+
 [inbox]
 connection_setup_timeout_seconds = 2
 candidate_batch_size = 16

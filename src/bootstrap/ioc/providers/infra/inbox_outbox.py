@@ -6,6 +6,7 @@ from dishka import Provider, Scope, provide
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from src.application.ports.transactional_manager import TransactionalManager
+from src.bootstrap.config import Config
 from src.infra.adapters.circuit_breaker.breaker import CircuitBreaker
 from src.infra.adapters.inbox_outbox.adapters.barrier_reader import (
     SQLAlchemyBarrierPageReader,
@@ -34,6 +35,7 @@ from src.infra.adapters.inbox_outbox.adapters.quarantine import (
 from src.infra.adapters.inbox_outbox.candidates.buffer import InboxCandidateBuffer
 from src.infra.adapters.inbox_outbox.candidates.selector import InboxCandidateSelector
 from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.mappers import OutboxEventMapper
 from src.infra.adapters.inbox_outbox.message import InboxSubscription
 from src.infra.adapters.inbox_outbox.ports.candidate_reader import (
     InboxCandidateReader,
@@ -70,6 +72,8 @@ from src.infra.adapters.inbox_outbox.review.authorization import (
     DisabledBarrierReviewAuthorizer,
 )
 from src.infra.adapters.inbox_outbox.review.inspector import BarrierInspector
+from src.infra.adapters.inbox_outbox.writing.writer import OutboxBatchWriter
+from src.infra.adapters.message_broker.routing import KafkaEventRouter
 from src.infra.adapters.metrics.inbox import InboxMetrics
 from src.infra.adapters.observations.coverage.handler import CoverageChangedHandler
 from src.infra.adapters.observations.directory import DirectoryObservationHandler
@@ -117,6 +121,19 @@ class QueueStorageProvider(Provider):
     )
     inbox = provide(SQLAlchemyInboxAdapter, provides=Inbox, scope=Scope.REQUEST)
     outbox = provide(SQLAlchemyOutboxAdapter, provides=Outbox, scope=Scope.REQUEST)
+
+    @provide(scope=Scope.APP)
+    def outbox_writer(
+        self, config: Config, events: OutboxEventMapper
+    ) -> OutboxBatchWriter | None:
+        if config.outbox is None or not config.outbox.write.enabled:
+            return None
+
+        return OutboxBatchWriter(
+            _settings=config.outbox.write,
+            _router=KafkaEventRouter(),
+            _events=events,
+        )
 
 
 class InboxOutboxProvider(Provider):

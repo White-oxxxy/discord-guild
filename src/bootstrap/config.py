@@ -3,7 +3,10 @@ from pathlib import Path
 from typing import Literal
 
 from src.infra.adapters.archive.settings import ArchiveSettings, InventorySettings
-from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import (
+    InboxSettings,
+    OutboxSettings,
+)
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.message_broker.settings import (
     KafkaSettings,
@@ -39,10 +42,10 @@ _SECTIONS: dict[Process, tuple[str, ...]] = {
     "archive_cleanup": ("inventory",),
     "consumer": ("logging", "cockroach", "kafka", "schema_registry"),
     "outbox": ("logging", "cockroach", "kafka", "schema_registry"),
-    "commands": ("logging", "cockroach", "taskiq", "sender", "inbox"),
+    "commands": ("logging", "cockroach", "taskiq", "sender", "inbox", "outbox"),
     "exporter": ("logging", "cockroach", "exporter"),
     "scheduler": ("logging", "taskiq", "scheduler"),
-    "worker": ("logging", "cockroach", "taskiq", "worker", "metrics"),
+    "worker": ("logging", "cockroach", "taskiq", "worker", "metrics", "outbox"),
 }
 
 
@@ -61,6 +64,7 @@ class Config:
     schema_registry: SchemaRegistrySettings | None = None
     taskiq: TaskiqKafkaSettings | None = None
     inbox: InboxSettings | None = None
+    outbox: OutboxSettings | None = None
     sender: SignalSenderSettings | None = None
     scheduler: SchedulerSettings | None = None
     worker: WorkerSettings | None = None

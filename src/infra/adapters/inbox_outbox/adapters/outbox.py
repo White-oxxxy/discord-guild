@@ -32,6 +32,7 @@ from src.infra.adapters.inbox_outbox.message import (
     OutboxMessage,
 )
 from src.infra.adapters.inbox_outbox.ports.outbox import Outbox
+from src.infra.adapters.inbox_outbox.writing.writer import OutboxBatchWriter
 from src.infra.adapters.log.constants import LogType
 from src.infra.adapters.log.context import LogContext
 from src.infra.adapters.log.events import event_log_context
@@ -49,48 +50,55 @@ class SQLAlchemyOutboxAdapter(Outbox):
     _session: AsyncSession
     _model_message_convertor: OutboxMessageModelConvertor
     _events: OutboxEventMapper
+    _writer: OutboxBatchWriter | None
+
+    async def _write(self, events: tuple[BaseIntegrationEvent, ...]) -> None:
+        if not events:
+            return
+
+        if self._writer is not None:
+            await self._writer.write(self._session, events)
+            return
+
+        models = [
+            self._model_message_convertor.to_orm(message=self._events.to_message(event))
+            for event in events
+        ]
+        self._session.add_all(models)
+        await self._session.flush()
 
     @override
     async def add(self, event: DomainEvent | BaseIntegrationEvent) -> None:
         with event_log_context(event, operation="outbox.add"):
-            message = self._events.to_message(event)
-
-            message_orm: OutboxMessageModel = self._model_message_convertor.to_orm(
-                message=message
-            )
-
-            self._session.add(message_orm)
+            outgoing = self._events.to_integration_event(event)
 
             try:
-                await self._session.flush()
+                await self._write((outgoing,))
 
             except IntegrityError as err:
                 logger.exception(
                     msg="Outbox: integrity error while adding message!",
                     extra={
-                        "event_id": message.event_id,
+                        "event_id": outgoing.event_id,
                         "error_type": type(err).__name__,
                         "log_type": LogType.DEV,
                     },
                 )
 
+                cause = err.orig.__cause__ if err.orig is not None else None
+                if getattr(cause, "constraint_name", None) != "outbox_event_id_key":
+                    raise OutboxBatchIntegrityException() from err
+
                 raise OutboxMessageAlreadyExistException(
-                    event_id=message.event_id
+                    event_id=outgoing.event_id
                 ) from err
 
     @override
     async def add_many(self, events: tuple[BaseIntegrationEvent, ...]) -> None:
         with LogContext(operation="outbox.add_many", event_count=len(events)):
-            models = [
-                self._model_message_convertor.to_orm(
-                    message=self._events.to_message(event)
-                )
-                for event in events
-            ]
-            self._session.add_all(models)
-
             try:
-                await self._session.flush()
+                await self._write(events)
+
             except IntegrityError as err:
                 logger.exception(
                     msg="Outbox: failed to add batch",

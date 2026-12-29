@@ -54,3 +54,23 @@ class InboxSettings:
     circuit_breaker: InboxCircuitBreakerSettings = field(
         default_factory=InboxCircuitBreakerSettings,
     )
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class OutboxWriteSettings:
+    enabled: bool
+    max_rows: int
+    max_payload_bytes: int
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class OutboxSettings:
+    write: OutboxWriteSettings

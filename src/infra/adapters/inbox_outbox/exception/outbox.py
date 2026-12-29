@@ -64,3 +64,17 @@ class OutboxBatchIntegrityException(OutboxException):
     @property
     def message(self) -> str:
         return "Cannot persist the outbox batch due to an integrity constraint"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class OutboxPayloadTooLargeException(OutboxException):
+    event_id: UUID
+    limit: int
+
+    @property
+    def message(self) -> str:
+        return f"Outbox event {self.event_id} exceeds the payload limit of {self.limit} bytes"

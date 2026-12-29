@@ -99,6 +99,11 @@ def configure_processes(
         config_path.read_text()
         + f"""
 [logging]
+[outbox.write]
+enabled = false
+max_rows = 128
+max_payload_bytes = 1048576
+
 [inbox]
 candidate_batch_size = 16
 candidate_ttl_ms = 1000

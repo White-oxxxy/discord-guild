@@ -64,10 +64,16 @@ class OutboxEventMapper:
     _outgoing: OutboxMessageIntegrationEventConvertor
     _events: IntegrationEventMessageConvertor
 
-    def to_message(self, event: DomainEvent | BaseIntegrationEvent) -> OutboxMessage:
+    def to_integration_event(
+        self, event: DomainEvent | BaseIntegrationEvent
+    ) -> BaseIntegrationEvent:
         if isinstance(event, DomainEvent):
-            event = self._domain.to_integration_event(event)
+            return self._domain.to_integration_event(event)
 
+        return event
+
+    def to_message(self, event: DomainEvent | BaseIntegrationEvent) -> OutboxMessage:
+        event = self.to_integration_event(event)
         self._validator.validate(event, outgoing=True)
 
         return self._outgoing.to_message(event)

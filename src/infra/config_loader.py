@@ -26,8 +26,14 @@ from src.infra.adapters.archive.config_validator import (
     InventoryConfigValidator,
 )
 from src.infra.adapters.archive.settings import ArchiveSettings, InventorySettings
-from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
-from src.infra.adapters.inbox_outbox.config.validator import InboxConfigValidator
+from src.infra.adapters.inbox_outbox.config.settings import (
+    InboxSettings,
+    OutboxWriteSettings,
+)
+from src.infra.adapters.inbox_outbox.config.validator import (
+    InboxConfigValidator,
+    OutboxWriteConfigValidator,
+)
 from src.infra.adapters.log.config import LoggingConfig
 from src.infra.adapters.log.config_validator import LoggingConfigValidator
 from src.infra.adapters.message_broker.config_validator import (
@@ -109,6 +115,7 @@ _retort = Retort(
             basic_auth_user_info="SCHEMA_REGISTRY_BASIC_AUTH_USER_INFO",
         ),
         *_section(InboxSettings, InboxConfigValidator.validate),
+        *_section(OutboxWriteSettings, OutboxWriteConfigValidator.validate),
         *_section(SchedulerSettings, SchedulerConfigValidator.validate),
         *_section(SignalSenderSettings, SignalSenderConfigValidator.validate),
         *_section(WorkerSettings, WorkerConfigValidator.validate),

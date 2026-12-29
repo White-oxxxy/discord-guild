@@ -3,7 +3,11 @@ from ipaddress import ip_address
 from src.infra.adapters.circuit_breaker.config_validator import (
     CircuitBreakerConfigValidator,
 )
-from src.infra.adapters.inbox_outbox.config.settings import InboxSettings
+from src.infra.adapters.inbox_outbox.config.settings import (
+    InboxSettings,
+    OutboxWriteSettings,
+)
+from src.infra.adapters.inbox_outbox.writing.statement import MAX_ROWS
 from src.infra.exception import ConfigError
 
 
@@ -67,3 +71,19 @@ class InboxConfigValidator:
         ):
             if type(value) is not int or not 1 <= value <= maximum:
                 raise ConfigError(f"Invalid inbox.{name}")
+
+
+class OutboxWriteConfigValidator:
+    @staticmethod
+    def validate(settings: OutboxWriteSettings) -> None:
+        if type(settings.enabled) is not bool:
+            raise ConfigError("Invalid outbox.write.enabled")
+
+        if type(settings.max_rows) is not int or not 1 <= settings.max_rows <= MAX_ROWS:
+            raise ConfigError("Invalid outbox.write.max_rows")
+
+        if (
+            type(settings.max_payload_bytes) is not int
+            or settings.max_payload_bytes < 1
+        ):
+            raise ConfigError("Invalid outbox.write.max_payload_bytes")
