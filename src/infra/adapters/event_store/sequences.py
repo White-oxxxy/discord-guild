@@ -1,6 +1,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal
+from typing import override
 
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +14,7 @@ from src.domain.event.member import (
 from src.domain.event_store.base import MEMBER_HISTORY, SequenceEntry
 from src.domain.uuid7 import uuid7_native
 from src.infra.adapters.event_store.exception import InvalidSequenceCountException
+from src.infra.adapters.event_store.observer import SequenceAppendObserver
 from src.infra.db.models.event_store import (
     DomainEventModel,
     EventSequenceEntryModel,
@@ -97,5 +99,25 @@ class EventSequences:
 
         if entries:
             await self._session.flush()
+
+        return entries
+
+
+@dataclass(
+    slots=True,
+    kw_only=True,
+)
+class ObservedEventSequences(EventSequences):
+    _observer: SequenceAppendObserver
+
+    @override
+    async def append(
+        self,
+        saved: list[tuple[DomainEvent, DomainEventModel]],
+    ) -> list[SequenceEntry]:
+        entries = await super().append(saved)
+
+        if entries:
+            await self._observer.appended(entries)
 
         return entries

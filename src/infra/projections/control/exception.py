@@ -46,3 +46,14 @@ class InvalidProjectionLimitException(ProjectionControlException):
     @property
     def message(self) -> str:
         return "Projection limit must be a positive integer"
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    eq=False,
+)
+class InvalidProjectionCursorException(ProjectionControlException):
+    @property
+    def message(self) -> str:
+        return "Invalid projection recovery cursor or group"

@@ -1,7 +1,11 @@
+from collections.abc import AsyncIterator
+
 import pytest
+from dishka import AsyncContainer
 from sqlalchemy import func, insert
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
+from src.bootstrap.ioc.container import create_container
 from src.infra.adapters.transactional_manager.retry import TransactionRetry
 from src.infra.config_loader import load_config
 from src.infra.db.factory import CockroachSessionFactory
@@ -16,6 +20,21 @@ from src.infra.projections.control.settings import ProjectionSignalSettings
 from src.infra.projections.control.signals import ProjectionSignalLimiter
 from src.infra.projections.control.targets import ProjectionTargetCleanup
 from src.infra.projections.control.types import MEMBER_HISTORY_GROUP
+from tests.ioc.database import engine_provider
+from tests.ioc.projection import ProjectionTestProvider
+
+
+@pytest.fixture
+async def projection_request(
+    queue_request: AsyncContainer,
+) -> AsyncIterator[AsyncContainer]:
+    engine = await queue_request.get(AsyncEngine)
+
+    async with (
+        create_container(engine_provider(engine), ProjectionTestProvider()) as app,
+        app() as request,
+    ):
+        yield request
 
 
 @pytest.fixture

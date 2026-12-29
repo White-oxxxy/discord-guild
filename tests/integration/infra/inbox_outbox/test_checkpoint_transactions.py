@@ -1,15 +1,11 @@
 import asyncio
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import replace
 from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
-from asyncpg import Connection, StatementCompletionUnknownError
 from dishka import AsyncContainer
 from sqlalchemy import select, text
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from src.bootstrap.ioc.container import create_container
@@ -29,6 +25,7 @@ from src.infra.adapters.message_broker.integration_events.directory_observation 
 from src.infra.db.models.inbox import InboxDeliveryModel, InboxMessageModel
 from src.infra.db.session import WriteSession
 from tests.factories.quarantine_record import kafka_record
+from tests.factories.transaction import lost_commit_response
 from tests.ioc.database import engine_provider
 
 
@@ -96,29 +93,6 @@ async def test_serialization_retry_preserves_original_owner_and_position(
         assert deliveries == events * 2
 
 
-@contextmanager
-def _lost_commit_response(*, committed: bool) -> Iterator[None]:
-    execute = Connection.execute
-    commits = 0
-
-    async def interrupt(
-        connection: Connection, query: str, *args: object, timeout: float | None = None
-    ) -> str:
-        nonlocal commits
-
-        if query != "COMMIT;":
-            return await execute(connection, query, *args, timeout=timeout)
-
-        commits += 1
-        await execute(connection, query if committed else "ROLLBACK;", timeout=timeout)
-        raise StatementCompletionUnknownError("statement completion unknown")
-
-    with patch.object(Connection, "execute", interrupt), pytest.raises(DBAPIError):
-        yield
-
-    assert commits == 1
-
-
 @pytest.mark.parametrize("committed", [True, False])
 async def test_uncertain_acquisition_requires_a_fresh_claim(
     queue_request: AsyncContainer,
@@ -128,7 +102,7 @@ async def test_uncertain_acquisition_requires_a_fresh_claim(
     store = await queue_request.get(KafkaCheckpointStore)
     session = await queue_request.get(WriteSession)
 
-    with _lost_commit_response(committed=committed):
+    with lost_commit_response(committed=committed):
         async with session.begin():
             await store.acquire(acquired_checkpoint)
 
@@ -163,7 +137,7 @@ async def test_unknown_commit_is_reconciled_without_automatic_retry(
     session = await queue_request.get(WriteSession)
     record = kafka_record()
 
-    with _lost_commit_response(committed=committed):
+    with lost_commit_response(committed=committed):
         await writer.write(record, quarantined_member, expected=acquired_checkpoint)
 
     async with session.begin():

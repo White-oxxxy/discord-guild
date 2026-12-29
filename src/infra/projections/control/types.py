@@ -42,3 +42,28 @@ class ProjectionSignalSlot:
     partition: int
     slot: int
     width: int
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class ProjectionRecoveryCursor:
+    group: ProjectionGroup
+    after: str
+    through: str
+
+
+@dataclass(
+    frozen=True,
+    slots=True,
+    kw_only=True,
+)
+class ProjectionRecoveryPage:
+    cursor: ProjectionRecoveryCursor | None
+    scanned: int
+    initialized: int
+    restored: int
+    missing_checkpoints: tuple[str, ...]
+    ahead_of_source: tuple[str, ...]
