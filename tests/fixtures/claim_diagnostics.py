@@ -17,6 +17,7 @@ CASES = {
     "test_fast_claims_yield_to_other_groups",
     "test_query_timeouts_do_not_starve_other_partitions",
     "test_late_update_before_deletion_requires_known_role_state",
+    "test_retry_after_rollback_of_completion",
     "test_rejection_rolls_back_role_savepoint",
     "test_serialization_failure_replays_inbox_and_rolls_back_writes",
 }
