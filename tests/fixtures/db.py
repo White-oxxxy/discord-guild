@@ -1,8 +1,9 @@
 import json
 import os
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
+from time import monotonic
 from uuid import uuid4
 
 import pytest
@@ -48,7 +49,10 @@ def cockroach_server(command: str) -> DockerContainer:
 
 
 @pytest.fixture(scope=COCKROACH_SCOPE)
-def cockroach_url() -> Iterator[str]:
+def cockroach_url(
+    request: pytest.FixtureRequest,
+    record_testsuite_property: Callable[[str, object], None],
+) -> Iterator[str]:
     if url := os.getenv("TEST_COCKROACH_URL"):
         if not url.startswith("cockroachdb+asyncpg://"):
             raise ValueError("Expected a CockroachDB asyncpg URL")
@@ -64,9 +68,15 @@ def cockroach_url() -> Iterator[str]:
         f"--max-sql-memory={sql_memory}"
     )
 
+    start = monotonic()
+
     with database:
         host = database.get_container_host_ip()
         port = database.get_exposed_port(26257)
+        record_testsuite_property(
+            "cockroach_start",
+            f"{request.node.nodeid} {monotonic() - start:.3f}",
+        )
 
         yield f"cockroachdb+asyncpg://root@{host}:{port}/defaultdb"
 
