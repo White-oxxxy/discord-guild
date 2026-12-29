@@ -1,0 +1,115 @@
+name: Guild tests
+run-name: Guild tests · ${{ inputs.profile }} · ${{ github.ref_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Test profile (test runs the full suite with coverage)
+        type: choice
+        required: true
+        default: feature
+        options:
+          - feature
+          - selected
+          - unit
+          - contract
+          - migrations
+          - integration
+          - test
+      targets:
+        description: Space-separated paths or pytest node IDs. Optional integration targets for feature, required for selected.
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 210
+    env:
+      PROFILE: ${{ inputs.profile }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        with:
+          version: "0.13.5"
+          enable-cache: false
+
+      - name: Install locked Guild environment
+        run: |
+          uv python install 3.15.1
+          uv sync --locked --managed-python --python 3.15.1
+          uv tool install --python 3.15.1 rust-just==1.59.0
+          uv tool dir --bin >> "$GITHUB_PATH"
+
+      - name: Run ordinary tests
+        timeout-minutes: 195
+        env:
+          TARGETS: ${{ inputs.targets }}
+          REPORT: ${{ runner.temp }}/guild-tests
+        run: bash scripts/test-ci.sh
+
+      - name: Summarize tests
+        if: always()
+        shell: python
+        env:
+          RESULT: ${{ job.status }}
+        run: |
+          import os
+          from collections import Counter, defaultdict
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          summary = Path(os.environ["GITHUB_STEP_SUMMARY"])
+          junit = Path(os.environ["RUNNER_TEMP"]) / "guild-tests" / "junit.xml"
+          lines = [
+              f"### Guild tests · {os.environ['PROFILE']} · {os.environ['RESULT']}",
+              f"Commit `{os.environ['GITHUB_SHA']}`",
+              "",
+          ]
+
+          if junit.is_file():
+              groups = defaultdict(Counter)
+
+              for case in ElementTree.parse(junit).iter("testcase"):
+                  parts = case.get("classname", "").split(".")
+                  group = next(
+                      (item for item in ("unit", "contract", "integration") if item in parts),
+                      "other",
+                  )
+                  status = next(
+                      (tag for tag in ("error", "failure", "skipped") if case.find(tag) is not None),
+                      "passed",
+                  )
+                  groups[group][status] += 1
+
+              lines += [
+                  "| Suite | Passed | Failed | Errors | Skipped |",
+                  "| --- | ---: | ---: | ---: | ---: |",
+              ]
+
+              for group, counts in sorted(groups.items()):
+                  lines.append(
+                      f"| {group} | {counts['passed']} | {counts['failure']} "
+                      f"| {counts['error']} | {counts['skipped']} |"
+                  )
+          else:
+              lines.append("No JUnit report was produced. Check the run log.")
+
+          summary.write_text("\n".join(lines) + "\n")
+
+      - name: Save test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: guild-tests-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/guild-tests/
+          retention-days: 7
+          if-no-files-found: warn
