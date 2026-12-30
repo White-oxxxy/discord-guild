@@ -113,7 +113,7 @@ async def _retry_until_committed(
             stop.set()
 
 
-@pytest.mark.migrated_queue
+@pytest.mark.migrated_queue(reuse_schema=True)
 @pytest.mark.parametrize("transport_generation", [".g4"])
 async def test_consumer_nacks_until_recovery_then_confirms_the_same_record(
     kafka: str,
@@ -274,7 +274,7 @@ initial_delay_seconds = 1
         )
 
 
-@pytest.mark.migrated_queue
+@pytest.mark.migrated_queue(reuse_schema=True)
 @pytest.mark.parametrize(
     ("transport_generation", "scope", "reason"),
     [

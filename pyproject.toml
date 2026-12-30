@@ -37,7 +37,9 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-markers = ["migrated_queue: prepare the queue database with Alembic"]
+markers = [
+    "migrated_queue(reuse_schema=False): apply Alembic to a fresh database or reuse a module schema for data-only cases",
+]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

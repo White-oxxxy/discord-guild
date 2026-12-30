@@ -63,7 +63,7 @@ async def test_only_commands_require_inbox_schema(
     assert all(conn.is_closed() for conn in trace.attempts)
 
 
-@pytest.mark.migrated_queue
+@pytest.mark.migrated_queue(reuse_schema=True)
 async def test_cancel_half_open_setup_and_recover_pool(
     migration_engine: AsyncEngine,
     queue_request: AsyncContainer,
@@ -150,7 +150,7 @@ async def test_cancel_half_open_setup_and_recover_pool(
     assert all(conn.is_closed() for conn in trace.attempts)
 
 
-@pytest.mark.migrated_queue
+@pytest.mark.migrated_queue(reuse_schema=True)
 async def test_first_command_and_empty_poll_reuse_prepared_connection(
     queue_request: AsyncContainer,
     member_observed: GuildMemberObservedIntegrationEvent,

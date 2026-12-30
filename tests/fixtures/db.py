@@ -127,16 +127,34 @@ async def queue_database(cockroach_url: str) -> AsyncIterator[str]:
         yield name
 
 
+def _can_share_queue_schema(request: pytest.FixtureRequest) -> bool:
+    return (
+        "queue_request" in request.fixturenames and os.getenv("GUILD_LOAD_TESTS") != "1"
+    )
+
+
 @pytest.fixture
 def shared_queue_database(request: pytest.FixtureRequest) -> str | None:
-    if (
-        "queue_request" not in request.fixturenames
-        or os.getenv("GUILD_LOAD_TESTS") == "1"
-        or request.node.get_closest_marker("migrated_queue") is not None
-    ):
+    if not _can_share_queue_schema(request):
+        return None
+
+    if request.node.get_closest_marker("migrated_queue") is not None:
         return None
 
     return request.getfixturevalue("queue_database")
+
+
+@pytest.fixture
+def prepared_queue_engine(request: pytest.FixtureRequest) -> AsyncEngine | None:
+    if not _can_share_queue_schema(request):
+        return None
+
+    marker = request.node.get_closest_marker("migrated_queue")
+
+    if marker is None or marker.kwargs.get("reuse_schema") is not True:
+        return None
+
+    return request.getfixturevalue("migrated_engine")
 
 
 def configure_database(
@@ -160,9 +178,14 @@ async def migration_engine(
     cockroach_url: str,
     database_schema: str,
     shared_queue_database: str | None,
+    prepared_queue_engine: AsyncEngine | None,
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[AsyncEngine]:
+    if prepared_queue_engine is not None:
+        yield prepared_queue_engine
+        return
+
     name = shared_queue_database or database_schema
     url = make_url(cockroach_url).set(database=name)
     configure_database(url, config_path, monkeypatch)
