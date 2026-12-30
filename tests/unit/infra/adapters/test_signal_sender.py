@@ -105,7 +105,6 @@ async def test_coalesces_during_send_and_keeps_queues_independent(
 async def test_failure_waits_for_another_notification(
     kafka_settings: TaskiqKafkaSettings,
     fail_start: bool,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     broker = TaskiqKafkaBrokerFactory(_settings=kafka_settings).create()
     notifications = ReviewNotifications()
@@ -116,7 +115,13 @@ async def test_failure_waits_for_another_notification(
         _settings=SignalSenderSettings(interval_ms=10, shutdown_timeout_seconds=1),
     )
     ready = notifications.ready["reassessment"]
+    wait = ready.wait
+    waiting = asyncio.Event()
     sent = asyncio.Event()
+
+    async def wait_for_notification() -> bool:
+        waiting.set()
+        return await wait()
 
     async def send(_message: BrokerMessage) -> None:
         if not fail_start and kick.await_count == 1:
@@ -125,28 +130,32 @@ async def test_failure_waits_for_another_notification(
         sent.set()
 
     with (
+        patch.object(ready, "wait", wait_for_notification),
         patch.object(
             broker,
             "startup",
             side_effect=[ConnectionError, None] if fail_start else None,
-        ),
+        ) as startup,
         patch.object(broker, "shutdown"),
         patch.object(broker, "kick", side_effect=send) as kick,
     ):
         async with asyncio.timeout(3), asyncio.TaskGroup() as group:
             run = group.create_task(sender.run())
+            await waiting.wait()
+            waiting.clear()
+
             ready.set()
-
-            while "Failed to send review signal" not in caplog.text:
-                await asyncio.sleep(0)
-
-            await asyncio.sleep(0.03)
+            await waiting.wait()
+            startup.assert_awaited_once()
+            assert kick.await_count == (0 if fail_start else 1)
+            assert not ready.is_set()
             assert not sent.is_set()
 
             ready.set()
             await sent.wait()
             run.cancel()
 
+        assert startup.await_count == 2
         assert kick.await_count == (1 if fail_start else 2)
 
 

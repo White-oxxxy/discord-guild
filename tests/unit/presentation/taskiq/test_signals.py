@@ -9,6 +9,7 @@ from src.bootstrap.taskiq.worker import create_worker
 from src.infra.adapters.event_store.processor import (
     MemberReassessmentProcessor,
     MemberReevaluationProcessor,
+    MemberReviewProcessor,
 )
 from src.presentation.taskiq.validator import SignalValidator
 
@@ -75,7 +76,28 @@ async def test_send_time_is_fresh_for_each_tick(
         )
 
 
-async def test_worker_routes_both_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("task_name", "processor", "other"),
+    [
+        (
+            "guild.reassessment",
+            MemberReassessmentProcessor,
+            MemberReevaluationProcessor,
+        ),
+        (
+            "guild.reevaluation",
+            MemberReevaluationProcessor,
+            MemberReassessmentProcessor,
+        ),
+    ],
+    ids=["reassessment", "reevaluation"],
+)
+async def test_worker_routes_both_signals(
+    monkeypatch: pytest.MonkeyPatch,
+    task_name: str,
+    processor: type[MemberReviewProcessor],
+    other: type[MemberReviewProcessor],
+) -> None:
     monkeypatch.setenv("CONFIG_PATH", "config/config.toml")
 
     with (
@@ -90,21 +112,24 @@ async def test_worker_routes_both_signals(monkeypatch: pytest.MonkeyPatch) -> No
     receiver = Receiver(worker, max_async_tasks=1)
 
     try:
+        schedules = await source.get_schedules()
+        (task,) = [item for item in schedules if item.schedule_id == task_name]
+
         with (
             patch.object(scheduler.broker, "kick") as send,
-            patch.object(
-                MemberReassessmentProcessor, "process_next", return_value=None
-            ) as reassess,
-            patch.object(
-                MemberReevaluationProcessor, "process_next", return_value=None
-            ) as reevaluate,
+            patch.object(processor, "process_next", return_value=None) as expected,
+            patch.object(other, "process_next", return_value=None) as unexpected,
         ):
-            for task in await source.get_schedules():
-                await scheduler.on_ready(source, task)
-                await receiver.callback(send.call_args.args[0].message)
+            await scheduler.on_ready(source, task)
+            send.assert_awaited_once()
 
-            reassess.assert_awaited_once()
-            reevaluate.assert_awaited_once()
+            envelope = send.await_args_list[0].args[0]
+            assert envelope.task_name == task_name
+
+            await receiver.callback(envelope.message)
+
+            expected.assert_awaited_once()
+            unexpected.assert_not_awaited()
 
     finally:
         await worker.state.container.close()

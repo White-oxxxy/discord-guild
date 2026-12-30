@@ -382,6 +382,7 @@ async def test_conflict_never_creates_stream_or_publishes(
 
     store.get_or_create_stream.assert_not_awaited()
     store.save.assert_not_awaited()
+    store.save_batch.assert_not_awaited()
     bus.publish.assert_not_awaited()
 
 

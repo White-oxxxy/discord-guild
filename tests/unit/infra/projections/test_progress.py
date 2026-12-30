@@ -22,7 +22,7 @@ async def test_invalid_target_never_reaches_database(position: int) -> None:
     with pytest.raises(InvalidProjectionPositionException):
         await targets.mark(MEMBER_HISTORY_GROUP, "11", position=position)
 
-    session.execute.assert_not_awaited()
+    assert not session.mock_calls
 
 
 @pytest.mark.parametrize("limit", [True, 0, -1])
