@@ -217,7 +217,7 @@ def test_invalid_event_metadata(event_models: DomainEventModelMapper) -> None:
     ("field", "value"),
     [
         ("aggregate_version", 42),
-        ("membership_id", str(uuid4())),
+        pytest.param("membership_id", str(uuid4()), id="mismatched-membership-id"),
         ("unknown", "unexpected"),
         ("observation", {}),
         ("occurred_at", "2026-01-01T10:00:00"),
@@ -520,7 +520,12 @@ def test_presence_cannot_reference_itself(event_models: DomainEventModelMapper) 
     ("event_type", "field", "invalid"),
     [
         (MemberFactTimeRevokedDomainEvent, "time_event_id", str(UUID(int=0))),
-        (MemberReconciliationOpenedDomainEvent, "decision_id", str(uuid4())),
+        pytest.param(
+            MemberReconciliationOpenedDomainEvent,
+            "decision_id",
+            str(uuid4()),
+            id="mismatched-decision-id",
+        ),
         (MemberReconciliationEvidenceAddedDomainEvent, "evidence_id", str(UUID(int=0))),
         (MemberReconciliationRejectedDomainEvent, "reason", " "),
         (MemberReconciliationRejectedDomainEvent, "review_version", 0),

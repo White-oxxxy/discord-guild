@@ -16,7 +16,14 @@ async def test_database_commands_require_external_url(
 
 @pytest.mark.parametrize(
     "name",
-    ["", "*", "defaultdb", "test_queue_*", "test_123", f"test_{uuid4().hex};"],
+    [
+        "",
+        "*",
+        "defaultdb",
+        "test_queue_*",
+        "test_123",
+        pytest.param(f"test_{uuid4().hex};", id="trailing-semicolon"),
+    ],
 )
 async def test_clean_requires_exact_name(
     monkeypatch: pytest.MonkeyPatch, name: str
